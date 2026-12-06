@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
+import re
 import secrets
 import shlex
+import socket
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -137,6 +140,256 @@ def _sync_realm_and_reload(cfg: dict[str, Any], prev_ports: set[int]) -> dict[st
     ok, msg = schedule_realm_restart(realm_svc, delay=1.2)
     _sync_relay_host_ports(cfg)
     return {"restarted": ok, "message": "已写入配置，Realm 将在 1 秒内平滑重载", "firewall_hints": hints}
+
+
+def _resolve_server_ip(server: str, cache: dict[str, str]) -> str:
+    s = server.strip().strip("[]")
+    if not s:
+        return ""
+    if s in cache:
+        return cache[s]
+    try:
+        ipaddress.ip_address(s)
+        cache[s] = s
+        return s
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(s, None, socket.AF_INET, socket.SOCK_STREAM)
+        if infos:
+            ip = infos[0][4][0]
+            cache[s] = ip
+            return ip
+    except Exception:
+        pass
+    try:
+        infos = socket.getaddrinfo(s, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        if infos:
+            ip = infos[0][4][0]
+            cache[s] = ip
+            return ip
+    except Exception:
+        pass
+    cache[s] = s.lower()
+    return cache[s]
+
+
+def _infer_host_meta(ip: str, node_names: list[str], existing_ids: set[str]) -> tuple[str, str]:
+    prefixes: list[str] = []
+    for raw in node_names:
+        cleaned = re.sub(r"[\s_-]*\d+$", "", str(raw or "").strip())
+        if cleaned:
+            prefixes.append(cleaned)
+    prefix = ""
+    if prefixes:
+        # Most frequent non-empty prefix
+        prefix = max(set(prefixes), key=lambda p: (prefixes.count(p), -len(p)))
+
+    slug = re.sub(r"[^a-z0-9]+", "-", prefix.lower()).strip("-") if prefix else ""
+    if not slug:
+        slug = "node-" + re.sub(r"[^a-z0-9]+", "-", ip.lower()).strip("-")
+    slug = slug[:32] or "node"
+
+    host_id = slug
+    counter = 2
+    while host_id in existing_ids:
+        host_id = f"{slug}-{counter}"
+        counter += 1
+    existing_ids.add(host_id)
+
+    display_name = f"{prefix} ({ip})" if prefix else ip
+    return host_id, display_name
+
+
+def _plan_sync_hosts_from_nodes(
+    cfg: dict[str, Any],
+    node_entries: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compare subscription direct nodes against monitored hosts and compute create/update plan."""
+    entries = cfg.get("nodes", []) if node_entries is None else node_entries
+    dns_cache: dict[str, str] = {}
+    relay_host = str(cfg.get("relay_host", "")).strip()
+    relay_ip = _resolve_server_ip(relay_host, dns_cache) if relay_host else ""
+
+    groups: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        parsed = resolve_node_entry(entry)
+        if not parsed:
+            continue
+        raw_server = str(parsed.get("server", "")).strip()
+        port = int(parsed.get("port", 0) or 0)
+        if not raw_server or port <= 0:
+            continue
+        ip = _resolve_server_ip(raw_server, dns_cache)
+        if not ip or (relay_ip and ip == relay_ip):
+            continue
+        proto = default_relay_protocol(str(parsed.get("type", "vless")).lower())
+        label = str(entry.get("name") or parsed.get("name") or f"{proto.upper()}/{port}").strip()
+
+        g = groups.setdefault(
+            ip,
+            {"ip": ip, "servers": [], "node_names": [], "ports_map": {}},
+        )
+        if raw_server not in g["servers"]:
+            g["servers"].append(raw_server)
+        g["node_names"].append(label)
+        g["ports_map"][(proto, port)] = {"port": port, "proto": proto, "label": label}
+
+    dash = traffic_db.get_dashboard(days=1)
+    existing_hosts = dash["hosts"]
+    existing_ids = {h["host_id"] for h in existing_hosts}
+    host_by_ip: dict[str, dict[str, Any]] = {}
+    for h in existing_hosts:
+        hip = str(h.get("ip", "")).strip()
+        if hip:
+            host_by_ip[hip] = h
+            resolved_hip = _resolve_server_ip(hip, dns_cache)
+            if resolved_hip:
+                host_by_ip[resolved_hip] = h
+
+    to_create: list[dict[str, Any]] = []
+    to_update: list[dict[str, Any]] = []
+    up_to_date = 0
+
+    for ip, g in groups.items():
+        desired_ports = sorted(g["ports_map"].values(), key=lambda x: (x["port"], x["proto"]))
+        matched = host_by_ip.get(ip)
+        if matched is None:
+            host_id, display_name = _infer_host_meta(ip, g["node_names"], existing_ids)
+            to_create.append(
+                {
+                    "host_id": host_id,
+                    "display_name": display_name,
+                    "role": "landing",
+                    "ip": ip,
+                    "original_servers": g["servers"],
+                    "monthly_quota_gb": 0,
+                    "quota_mode": "tx",
+                    "reset_day": 1,
+                    "ports": desired_ports,
+                }
+            )
+        else:
+            cur_ports = list(matched.get("ports") or [])
+            cur_map: dict[tuple[str, int], dict[str, Any]] = {
+                (str(p.get("proto", "tcp")).lower(), int(p["port"])): dict(p)
+                for p in cur_ports
+                if p.get("port")
+            }
+            added_ports: list[dict[str, Any]] = []
+            renamed_ports: list[dict[str, Any]] = []
+            for dp in desired_ports:
+                key = (dp["proto"], dp["port"])
+                if key not in cur_map:
+                    cur_map[key] = dict(dp)
+                    added_ports.append(dp)
+                elif dp["label"] and cur_map[key].get("label") != dp["label"]:
+                    renamed_ports.append(
+                        {
+                            "port": dp["port"],
+                            "proto": dp["proto"],
+                            "old_label": cur_map[key].get("label", ""),
+                            "new_label": dp["label"],
+                        }
+                    )
+                    cur_map[key]["label"] = dp["label"]
+
+            if added_ports or renamed_ports:
+                merged = sorted(cur_map.values(), key=lambda x: (int(x["port"]), str(x["proto"])))
+                to_update.append(
+                    {
+                        "host_id": matched["host_id"],
+                        "display_name": matched["display_name"],
+                        "ip": matched["ip"] or ip,
+                        "online": bool(matched.get("online")),
+                        "added_ports": added_ports,
+                        "renamed_ports": renamed_ports,
+                        "merged_ports": merged,
+                    }
+                )
+            else:
+                up_to_date += 1
+
+    return {"to_create": to_create, "to_update": to_update, "up_to_date": up_to_date}
+
+
+def _build_install_cmd(base_url: str, agent_token: str, host_id: str) -> str:
+    url = (
+        f"{base_url.rstrip('/')}/api/agent/install.sh"
+        f"?token={urllib.parse.quote(agent_token)}&host_id={urllib.parse.quote(host_id)}"
+    )
+    return f"curl -fsSL '{url}' | sudo bash"
+
+
+def _apply_sync_hosts(
+    cfg: dict[str, Any],
+    items_create: list[dict[str, Any]],
+    items_update: list[dict[str, Any]],
+    base_url: str,
+) -> dict[str, Any]:
+    agent_token = str((cfg.get("auth") or {}).get("agent_token", ""))
+    created_out: list[dict[str, Any]] = []
+    updated_out: list[dict[str, Any]] = []
+
+    for item in items_create:
+        hid = str(item.get("host_id", "")).strip()
+        if not hid:
+            continue
+        ports = [
+            {
+                "port": int(p["port"]),
+                "proto": str(p.get("proto", "tcp")).lower(),
+                "label": str(p.get("label", "")).strip(),
+            }
+            for p in (item.get("ports") or [])
+            if p.get("port")
+        ]
+        host = traffic_db.upsert_host(
+            host_id=hid,
+            display_name=str(item.get("display_name") or hid).strip(),
+            role=str(item.get("role") or "landing"),
+            ip=str(item.get("ip") or "").strip(),
+            nic=str(item.get("nic") or "").strip(),
+            monthly_quota_gb=float(item.get("monthly_quota_gb") or 0),
+            quota_mode=str(item.get("quota_mode") or "tx"),
+            reset_day=int(item.get("reset_day") or 1),
+            ports=ports,
+        )
+        created_out.append(
+            {
+                "host_id": host["host_id"],
+                "display_name": host["display_name"],
+                "ip": host["ip"],
+                "ports": host["ports"],
+                "install_cmd": _build_install_cmd(base_url, agent_token, host["host_id"]),
+            }
+        )
+
+    for item in items_update:
+        hid = str(item.get("host_id", "")).strip()
+        if not hid:
+            continue
+        ports = [
+            {
+                "port": int(p["port"]),
+                "proto": str(p.get("proto", "tcp")).lower(),
+                "label": str(p.get("label", "")).strip(),
+            }
+            for p in (item.get("merged_ports") or item.get("ports") or [])
+            if p.get("port")
+        ]
+        host = traffic_db.upsert_host(host_id=hid, ports=ports)
+        updated_out.append(
+            {
+                "host_id": host["host_id"],
+                "display_name": host["display_name"],
+                "ip": host["ip"],
+                "added_count": len(item.get("added_ports") or []),
+                "renamed_count": len(item.get("renamed_ports") or []),
+            }
+        )
+
+    return {"created": created_out, "updated": updated_out}
 
 
 def _enrich_nodes(cfg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -485,6 +738,11 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     self._send_json(200, traffic_db.get_dashboard(days=days))
                     return
 
+                if path == "/api/traffic/sync-nodes/preview":
+                    plan = _plan_sync_hosts_from_nodes(cfg)
+                    self._send_json(200, plan)
+                    return
+
                 if path == "/api/traffic/install-cmd":
                     host_id = qs.get("host_id", [""])[0].strip()
                     if not host_id:
@@ -685,7 +943,19 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     added.append(entry)
 
                 config_store.save(cfg)
-                self._send_json(200, {"ok": True, "added": len(added), "nodes": _enrich_nodes(cfg)})
+                host_sync = None
+                if body.get("sync_hosts"):
+                    plan = _plan_sync_hosts_from_nodes(cfg, added)
+                    host_sync = _apply_sync_hosts(
+                        cfg,
+                        plan["to_create"],
+                        plan["to_update"],
+                        self._base_url(cfg),
+                    )
+                self._send_json(
+                    200,
+                    {"ok": True, "added": len(added), "nodes": _enrich_nodes(cfg), "host_sync": host_sync},
+                )
                 return
 
             if path == "/api/nodes/reorder":
@@ -803,6 +1073,13 @@ class MoSubHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": ok, "message": "Realm 将在 1 秒内重载"})
                 return
 
+            if path == "/api/traffic/sync-nodes/apply":
+                items_create = body.get("create") if isinstance(body.get("create"), list) else []
+                items_update = body.get("update") if isinstance(body.get("update"), list) else []
+                res = _apply_sync_hosts(cfg, items_create, items_update, self._base_url(cfg))
+                self._send_json(200, {"ok": True, **res})
+                return
+
             if path == "/api/traffic/hosts":
                 host_id = str(body.get("host_id", "")).strip()
                 if not host_id:
@@ -897,6 +1174,10 @@ class MoSubHandler(BaseHTTPRequestHandler):
                 realm_res = None
                 if had_relay:
                     realm_res = _sync_realm_and_reload(cfg, prev_ports)
+                # Keep matching existing landing host port/label in sync on node edit
+                edit_plan = _plan_sync_hosts_from_nodes(cfg, [entry])
+                if edit_plan["to_update"]:
+                    _apply_sync_hosts(cfg, [], edit_plan["to_update"], self._base_url(cfg))
                 self._send_json(200, {"ok": True, "nodes": _enrich_nodes(cfg), "realm": realm_res})
                 return
 

@@ -919,6 +919,51 @@ html[data-theme="light"] .login-ambient span { opacity: .14 !important; }
 
 .node-mobile-order { display: none; gap: 2px; }
 
+/* ---------- Sync Hosts Modal ---------- */
+.sync-section { display: flex; flex-direction: column; gap: 10px; }
+.sync-section-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12.5px; font-weight: 600; color: var(--text-2);
+}
+.sync-item {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color var(--t-fast) var(--ease), opacity var(--t-fast) var(--ease);
+}
+.sync-item.unchecked { opacity: .48; }
+.sync-item-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.sync-check {
+  display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+  font-weight: 600; color: var(--text); font-size: 13.5px;
+}
+.sync-check input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+.sync-item-grid {
+  display: grid; grid-template-columns: 1.2fr 1fr 110px; gap: 8px;
+}
+.sync-port-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sync-install-item {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sync-install-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+@media (max-width: 640px) {
+  .sync-item-grid { grid-template-columns: 1fr; }
+}
+
 @media (hover: none) {
   .nav-item kbd { display: none; }
 }

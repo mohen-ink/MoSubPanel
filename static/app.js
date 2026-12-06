@@ -1225,6 +1225,198 @@
     }
   }
 
+  function openBatchInstallModal(createdHosts, subtitle = "以下监控服务器已自动创建，复制命令到对应机器执行即可上线") {
+    if (!createdHosts || !createdHosts.length) return;
+    openModal({
+      title: `一键部署流量 Agent（新增 ${createdHosts.length} 台）`,
+      subtitle,
+      wide: true,
+      bodyHtml: `
+        <div class="form-stack">
+          <div class="info-strip">${icon("info")}<span>纯 Python 零依赖、通过独立 mangle 计数链统计，不改动防火墙。执行后 30 秒内即在流量页显示在线。</span></div>
+          ${createdHosts.map((h, i) => `
+            <div class="sync-install-item">
+              <div class="sync-install-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <strong>${esc(h.display_name)}</strong>
+                  <span class="badge mono">${esc(h.host_id)}</span>
+                  <span class="muted mono">${esc(h.ip)}</span>
+                </div>
+                <button type="button" class="btn btn-primary btn-xs" data-copy-idx="${i}">${icon("copy")}<span>复制命令</span></button>
+              </div>
+              <div class="sync-port-tags">
+                ${(h.ports || []).map((p) => `<span class="badge badge-cyan">${esc((p.proto || "tcp").toUpperCase())}/${p.port} · ${esc(p.label)}</span>`).join("")}
+              </div>
+              <pre class="code-block wrap" style="margin:0">${esc(h.install_cmd)}</pre>
+            </div>
+          `).join("")}
+        </div>`,
+      footerHtml: `<button class="btn btn-primary" id="m-close">完成</button>`,
+      onMount(body, footer) {
+        $$("[data-copy-idx]", body).forEach((b) => {
+          b.onclick = () => {
+            const item = createdHosts[Number(b.dataset.copyIdx)];
+            if (item) copyText(item.install_cmd, `已复制 ${item.display_name} 的安装命令`);
+          };
+        });
+        $("#m-close", footer).onclick = closeModal;
+      },
+    });
+  }
+
+  async function openSyncHostsModal(triggerBtn) {
+    try {
+      const plan = await withBusy(triggerBtn, () => api("/api/traffic/sync-nodes/preview"));
+      if (!plan) return;
+      const toCreate = plan.to_create || [];
+      const toUpdate = plan.to_update || [];
+
+      if (!toCreate.length && !toUpdate.length) {
+        openModal({
+          title: "从订阅节点同步服务器",
+          subtitle: "扫描结果",
+          bodyHtml: `
+            <div class="empty-state" style="padding:28px 12px">
+              <div class="empty-ico" style="color:var(--green)">${icon("check")}</div>
+              <h4>全部已同步</h4>
+              <p>当前所有自建节点（共匹配 ${plan.up_to_date || 0} 台服务器）均已在流量监控中，无需新增或修改。</p>
+            </div>`,
+          footerHtml: `<button class="btn btn-primary" id="m-close">知道了</button>`,
+          onMount(body, footer) {
+            $("#m-close", footer).onclick = closeModal;
+          },
+        });
+        return;
+      }
+
+      openModal({
+        title: "从订阅节点同步服务器",
+        subtitle: `发现 ${toCreate.length} 台新服务器、${toUpdate.length} 台待更新端口`,
+        wide: true,
+        bodyHtml: `
+          <div class="form-stack">
+            <div class="info-strip">${icon("info")}<span>已按落地真实 IP 自动归并同机多节点（域名已自动解析，中转机自身已跳过）。如包含套 CDN 或他人节点，取消勾选即可跳过。</span></div>
+            ${toCreate.length ? `
+              <div class="sync-section">
+                <div class="sync-section-head">
+                  <span>待新增落地服务器（${toCreate.length}）</span>
+                  <span class="badge badge-green">新建后提供一键安装命令</span>
+                </div>
+                ${toCreate.map((c, idx) => `
+                  <div class="sync-item" data-create-card="${idx}">
+                    <div class="sync-item-head">
+                      <label class="sync-check">
+                        <input type="checkbox" class="sc-chk" checked />
+                        <span>${esc(c.ip)}</span>
+                        ${(c.original_servers || []).some((s) => s !== c.ip)
+                          ? `<span class="badge mono">${esc(c.original_servers.join(", "))}</span>`
+                          : ""}
+                      </label>
+                      <span class="badge badge-cyan">落地机 · 仅出站 TX</span>
+                    </div>
+                    <div class="sync-item-grid">
+                      <label class="field">
+                        <span class="field-label">显示名称</span>
+                        <input class="input input-sm sc-name" value="${esc(c.display_name)}" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">主机 ID</span>
+                        <input class="input input-sm mono sc-id" value="${esc(c.host_id)}" />
+                      </label>
+                      <label class="field">
+                        <span class="field-label">月额度 (GB)</span>
+                        <input type="number" step="0.1" min="0" class="input input-sm mono sc-quota" value="${c.monthly_quota_gb || 0}" />
+                      </label>
+                    </div>
+                    <div class="sync-port-tags">
+                      <span class="muted">监控端口：</span>
+                      ${(c.ports || []).map((p) => `<span class="badge badge-primary">${esc(p.proto.toUpperCase())}/${p.port} · ${esc(p.label)}</span>`).join("")}
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+            ${toUpdate.length ? `
+              <div class="sync-section">
+                <div class="sync-section-head">
+                  <span>已有服务器待更新端口（${toUpdate.length}）</span>
+                  <span class="badge badge-cyan">在线 Agent 30s 内自动热更新</span>
+                </div>
+                ${toUpdate.map((u, idx) => `
+                  <div class="sync-item" data-update-card="${idx}">
+                    <div class="sync-item-head">
+                      <label class="sync-check">
+                        <input type="checkbox" class="su-chk" checked />
+                        <span>${esc(u.display_name)}</span>
+                        <span class="badge mono">${esc(u.host_id)}</span>
+                        <span class="muted mono">${esc(u.ip)}</span>
+                      </label>
+                      <span class="badge ${u.online ? "badge-green" : ""}">${u.online ? "在线" : "离线"}</span>
+                    </div>
+                    <div class="sync-port-tags">
+                      ${(u.added_ports || []).map((p) => `<span class="badge badge-green">+ ${esc(p.proto.toUpperCase())}/${p.port} · ${esc(p.label)}</span>`).join("")}
+                      ${(u.renamed_ports || []).map((r) => `<span class="badge badge-amber">改名 ${esc(r.proto.toUpperCase())}/${r.port}: ${esc(r.old_label)} → ${esc(r.new_label)}</span>`).join("")}
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+          </div>`,
+        footerHtml: modalFooter("确认同步", { saveIcon: "zap" }),
+        onMount(body, footer) {
+          $$(".sc-chk, .su-chk", body).forEach((chk) => {
+            chk.addEventListener("change", () => {
+              chk.closest(".sync-item").classList.toggle("unchecked", !chk.checked);
+            });
+          });
+          $("#m-cancel", footer).onclick = closeModal;
+          $("#m-save", footer).onclick = (e) => withBusy(e.currentTarget, async () => {
+            const createList = [];
+            $$("[data-create-card]", body).forEach((card) => {
+              if (!$(".sc-chk", card).checked) return;
+              const orig = toCreate[Number(card.dataset.createCard)];
+              createList.push({
+                ...orig,
+                display_name: $(".sc-name", card).value.trim() || orig.display_name,
+                host_id: $(".sc-id", card).value.trim() || orig.host_id,
+                monthly_quota_gb: Number($(".sc-quota", card).value || 0),
+              });
+            });
+            const updateList = [];
+            $$("[data-update-card]", body).forEach((card) => {
+              if (!$(".su-chk", card).checked) return;
+              updateList.push(toUpdate[Number(card.dataset.updateCard)]);
+            });
+            if (!createList.length && !updateList.length) {
+              toast("请至少勾选一项要同步的内容", "warn");
+              return;
+            }
+            try {
+              const res = await api("/api/traffic/sync-nodes/apply", {
+                method: "POST",
+                body: JSON.stringify({ create: createList, update: updateList }),
+              });
+              closeModal();
+              await loadTraffic();
+              const msgParts = [];
+              if (res.created?.length) msgParts.push(`新增 ${res.created.length} 台服务器`);
+              if (res.updated?.length) msgParts.push(`更新 ${res.updated.length} 台服务器端口`);
+              toast(`同步完成：${msgParts.join("，")}`, "success");
+              if (res.created?.length) {
+                openBatchInstallModal(res.created);
+              }
+            } catch (err) {
+              toast(err.message, "error");
+            }
+          });
+        },
+      });
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  }
+
+  $("#btn-sync-hosts").addEventListener("click", (e) => openSyncHostsModal(e.currentTarget));
   $("#btn-add-host").addEventListener("click", () => openHostModal(null));
 
   /* ---------------------------------------------------------
@@ -1673,6 +1865,13 @@
             <span class="field-label">Xray 配置文件绝对路径</span>
             <input id="n-path" class="input mono" placeholder="/usr/local/etc/xray/config.json" />
           </label>
+          <label class="switch-row" for="n-sync-hosts">
+            <span class="switch-text">
+              <strong>同步到流量监控服务器</strong>
+              <span class="muted">按落地 IP 自动补齐已有机器端口，或新建监控服务器</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="n-sync-hosts" checked /><span class="switch-track"></span></span>
+          </label>
         </div>`,
       footerHtml: modalFooter("添加节点", { saveIcon: "plus" }),
       onMount(body, footer) {
@@ -1692,19 +1891,28 @@
         $("#m-cancel", footer).onclick = closeModal;
         $("#m-save", footer).onclick = (e) => withBusy(e.currentTarget, async () => {
           const source_type = $("#n-src-type", body).value;
+          const sync_hosts = $("#n-sync-hosts", body).checked;
           try {
-            await api("/api/nodes", {
+            const res = await api("/api/nodes", {
               method: "POST",
               body: JSON.stringify({
                 source_type,
                 name: $("#n-name", body).value.trim(),
                 uri: $("#n-uri", body).value.trim(),
                 path: $("#n-path", body).value.trim(),
+                sync_hosts,
               }),
             });
             closeModal();
-            toast("节点添加成功", "success");
+            const created = res.host_sync?.created || [];
+            const updated = res.host_sync?.updated || [];
+            let tip = "节点添加成功";
+            if (created.length) tip += `，已自动新建 ${created.length} 台监控服务器`;
+            else if (updated.length) tip += `，已同步端口到 ${updated.map((u) => u.display_name).join("、")}`;
+            toast(tip, "success");
             await loadNodes();
+            if (sync_hosts) loadTraffic(true);
+            if (created.length) openBatchInstallModal(created);
           } catch (err) {
             toast(err.message, "error");
           }
@@ -1723,6 +1931,13 @@
           <div class="info-strip">${icon("info")}<span>支持 vless://（含 REALITY 与 VLESS Encryption）、hysteria2:// · hy2://、trojan://、vmess://、ss://</span></div>
           <textarea id="batch-uris" class="input" style="min-height:220px" placeholder="vless://…#Node-1&#10;hysteria2://…#Node-2"></textarea>
           <div class="parse-preview" id="batch-stat"><span class="faint">等待粘贴…</span></div>
+          <label class="switch-row" for="batch-sync-hosts">
+            <span class="switch-text">
+              <strong>同步到流量监控服务器</strong>
+              <span class="muted">按落地 IP 自动合并同机多端口，新机器将弹出 Agent 一键安装命令</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="batch-sync-hosts" checked /><span class="switch-track"></span></span>
+          </label>
         </div>`,
       footerHtml: modalFooter("一键导入", { saveIcon: "zap" }),
       onMount(body, footer) {
@@ -1754,14 +1969,22 @@
             ta.focus();
             return;
           }
+          const sync_hosts = $("#batch-sync-hosts", body).checked;
           try {
             const res = await api("/api/nodes", {
               method: "POST",
-              body: JSON.stringify({ uris: ta.value }),
+              body: JSON.stringify({ uris: ta.value, sync_hosts }),
             });
             closeModal();
-            toast(`成功导入 ${res.added} 个节点`, "success");
+            const created = res.host_sync?.created || [];
+            const updated = res.host_sync?.updated || [];
+            let tip = `成功导入 ${res.added} 个节点`;
+            if (created.length) tip += `，新增 ${created.length} 台监控服务器`;
+            if (updated.length) tip += `，更新 ${updated.length} 台端口`;
+            toast(tip, "success");
             await loadNodes();
+            if (sync_hosts) loadTraffic(true);
+            if (created.length) openBatchInstallModal(created);
           } catch (err) {
             toast(err.message, "error");
           }
