@@ -758,6 +758,12 @@ class MoSubHandler(BaseHTTPRequestHandler):
                 if path == "/api/settings":
                     base = self._base_url(cfg)
                     tok = cfg.get("token", "")
+                    scope = str(cfg.get("sub_traffic_scope", "landing"))
+                    uinfo = traffic_db.get_subscription_userinfo(scope)
+                    hosts_opts = [
+                        {"host_id": h["host_id"], "display_name": h["display_name"], "role": h["role"]}
+                        for h in traffic_db.get_dashboard(days=1)["hosts"]
+                    ]
                     self._send_json(
                         200,
                         {
@@ -768,6 +774,9 @@ class MoSubHandler(BaseHTTPRequestHandler):
                             "relay_host": cfg.get("relay_host", ""),
                             "relay_port_start": int(cfg.get("relay_port_start", 24431)),
                             "public_base_url": cfg.get("public_base_url", ""),
+                            "sub_traffic_scope": scope,
+                            "sub_userinfo": uinfo,
+                            "hosts_options": hosts_opts,
                             "realm_config_path": cfg.get("realm_config_path", "/etc/realm/config.toml"),
                             "realm_service_name": cfg.get("realm_service_name", "realm.service"),
                             "agent_token": (cfg.get("auth") or {}).get("agent_token", ""),
@@ -1194,6 +1203,8 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     cfg["relay_port_start"] = max(1024, int(body["relay_port_start"]))
                 if "public_base_url" in body:
                     cfg["public_base_url"] = str(body["public_base_url"]).strip().rstrip("/")
+                if "sub_traffic_scope" in body:
+                    cfg["sub_traffic_scope"] = str(body["sub_traffic_scope"]).strip() or "landing"
                 if body.get("regenerate_token"):
                     cfg["token"] = secrets.token_hex(12)
                 elif "token" in body:
@@ -1322,6 +1333,15 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     extra_headers["subscription-userinfo"] = up_headers["subscription-userinfo"]
             else:
                 clash_data = build_standalone_clash(nodes)
+
+            if "subscription-userinfo" not in extra_headers:
+                uinfo = traffic_db.get_subscription_userinfo(cfg.get("sub_traffic_scope", "landing"))
+                if uinfo and uinfo.get("header"):
+                    extra_headers["subscription-userinfo"] = uinfo["header"]
+
+            base_url = self._base_url(cfg)
+            if base_url:
+                extra_headers["profile-web-page-url"] = base_url
 
             yaml_text = dump_clash_yaml(clash_data)
             body = yaml_text.encode("utf-8")

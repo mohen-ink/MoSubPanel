@@ -16,6 +16,14 @@ from auth import generate_secret, hash_password
 TZ_SHANGHAI = timezone(timedelta(hours=8))
 
 
+def _billed_bytes(rx: int, tx: int, mode: str) -> int:
+    if mode == "tx":
+        return int(tx)
+    if mode == "rx":
+        return int(rx)
+    return int(rx) + int(tx)
+
+
 def today_str() -> str:
     return datetime.now(TZ_SHANGHAI).strftime("%Y-%m-%d")
 
@@ -481,11 +489,20 @@ class TrafficDB:
             summary_today_tx = 0
             summary_cycle_rx = 0
             summary_cycle_tx = 0
+            summary_today_billed = 0
+            summary_cycle_billed = 0
+            landing_today_billed = 0
+            landing_cycle_billed = 0
+            relay_today_billed = 0
+            relay_cycle_billed = 0
             online_count = 0
+            mode_by_host: dict[str, str] = {}
 
             for hr in host_rows:
                 h = self._row_to_host(hr)
                 hid = h["host_id"]
+                qmode = h["quota_mode"]
+                mode_by_host[hid] = qmode
                 online = (now - h["last_seen"]) <= 120 if h["last_seen"] else False
                 if online:
                     online_count += 1
@@ -519,23 +536,27 @@ class TrafficDB:
                 nic_c = hc.get("nic", {})
                 nic_today = today_map.get("nic", (0, 0))
                 nic_cycle = cycle_map.get("nic", (0, 0))
+                nic_total_rx = int(nic_c.get("total_rx", 0))
+                nic_total_tx = int(nic_c.get("total_tx", 0))
+                today_billed = _billed_bytes(nic_today[0], nic_today[1], qmode)
+                cycle_billed = _billed_bytes(nic_cycle[0], nic_cycle[1], qmode)
+                total_billed = _billed_bytes(nic_total_rx, nic_total_tx, qmode)
+
                 h["nic_stats"] = {
                     "today_rx": nic_today[0],
                     "today_tx": nic_today[1],
+                    "today_billed": today_billed,
                     "cycle_rx": nic_cycle[0],
                     "cycle_tx": nic_cycle[1],
-                    "total_rx": int(nic_c.get("total_rx", 0)),
-                    "total_tx": int(nic_c.get("total_tx", 0)),
+                    "cycle_billed": cycle_billed,
+                    "total_rx": nic_total_rx,
+                    "total_tx": nic_total_tx,
+                    "total_billed": total_billed,
                 }
 
                 # Quota usage calculation
                 quota_bytes = int(h["monthly_quota_gb"] * (1024 ** 3)) if h["monthly_quota_gb"] > 0 else 0
-                if h["quota_mode"] == "tx":
-                    used_bytes = nic_cycle[1]
-                elif h["quota_mode"] == "rx":
-                    used_bytes = nic_cycle[0]
-                else:
-                    used_bytes = nic_cycle[0] + nic_cycle[1]
+                used_bytes = cycle_billed
                 h["quota_bytes"] = quota_bytes
                 h["quota_used_bytes"] = used_bytes
                 h["quota_percent"] = round((used_bytes / quota_bytes) * 100, 2) if quota_bytes > 0 else 0.0
@@ -544,6 +565,14 @@ class TrafficDB:
                 summary_today_tx += nic_today[1]
                 summary_cycle_rx += nic_cycle[0]
                 summary_cycle_tx += nic_cycle[1]
+                summary_today_billed += today_billed
+                summary_cycle_billed += cycle_billed
+                if h["role"] == "relay":
+                    relay_today_billed += today_billed
+                    relay_cycle_billed += cycle_billed
+                else:
+                    landing_today_billed += today_billed
+                    landing_cycle_billed += cycle_billed
 
                 # Port breakdown
                 port_stats: list[dict[str, Any]] = []
@@ -556,6 +585,7 @@ class TrafficDB:
                     pc = hc.get(mk, {})
                     pt = today_map.get(mk, (0, 0))
                     pcy = cycle_map.get(mk, (0, 0))
+                    ptrx, pttx = int(pc.get("total_rx", 0)), int(pc.get("total_tx", 0))
                     port_stats.append(
                         {
                             "metric_key": mk,
@@ -564,10 +594,13 @@ class TrafficDB:
                             "label": pcfg.get("label") or pc.get("label") or f"{proto.upper()}/{port}",
                             "today_rx": pt[0],
                             "today_tx": pt[1],
+                            "today_billed": _billed_bytes(pt[0], pt[1], qmode),
                             "cycle_rx": pcy[0],
                             "cycle_tx": pcy[1],
-                            "total_rx": int(pc.get("total_rx", 0)),
-                            "total_tx": int(pc.get("total_tx", 0)),
+                            "cycle_billed": _billed_bytes(pcy[0], pcy[1], qmode),
+                            "total_rx": ptrx,
+                            "total_tx": pttx,
+                            "total_billed": _billed_bytes(ptrx, pttx, qmode),
                         }
                     )
                 # Also include any historical port counters not currently in config
@@ -576,6 +609,7 @@ class TrafficDB:
                         parts = mk.split(":")
                         pt = today_map.get(mk, (0, 0))
                         pcy = cycle_map.get(mk, (0, 0))
+                        ptrx, pttx = int(pc.get("total_rx", 0)), int(pc.get("total_tx", 0))
                         port_stats.append(
                             {
                                 "metric_key": mk,
@@ -584,36 +618,41 @@ class TrafficDB:
                                 "label": pc.get("label") or mk,
                                 "today_rx": pt[0],
                                 "today_tx": pt[1],
+                                "today_billed": _billed_bytes(pt[0], pt[1], qmode),
                                 "cycle_rx": pcy[0],
                                 "cycle_tx": pcy[1],
-                                "total_rx": int(pc.get("total_rx", 0)),
-                                "total_tx": int(pc.get("total_tx", 0)),
+                                "cycle_billed": _billed_bytes(pcy[0], pcy[1], qmode),
+                                "total_rx": ptrx,
+                                "total_tx": pttx,
+                                "total_billed": _billed_bytes(ptrx, pttx, qmode),
                             }
                         )
 
                 h["port_stats"] = port_stats
                 hosts_out.append(h)
 
-            # Build daily series (NIC total per day across all hosts + per host)
+            # Build daily series (NIC per day across all hosts + per host)
             all_days = [
                 (datetime.now(TZ_SHANGHAI).date() - timedelta(days=i)).strftime("%Y-%m-%d")
                 for i in range(days - 1, -1, -1)
             ]
-            series_total: dict[str, dict[str, int]] = {d: {"rx": 0, "tx": 0} for d in all_days}
+            series_total: dict[str, dict[str, int]] = {d: {"rx": 0, "tx": 0, "billed": 0} for d in all_days}
             series_by_host: dict[str, dict[str, dict[str, int]]] = {}
             for dr in daily_rows:
                 if dr["metric_key"] != "nic":
                     continue
                 d = dr["day"]
                 if d in series_total:
+                    hid = dr["host_id"]
                     rx = int(dr["rx_bytes"] or 0)
                     tx = int(dr["tx_bytes"] or 0)
+                    billed = _billed_bytes(rx, tx, mode_by_host.get(hid, "tx"))
                     series_total[d]["rx"] += rx
                     series_total[d]["tx"] += tx
-                    series_by_host.setdefault(dr["host_id"], {dd: {"rx": 0, "tx": 0} for dd in all_days})[d] = {
-                        "rx": rx,
-                        "tx": tx,
-                    }
+                    series_total[d]["billed"] += billed
+                    series_by_host.setdefault(
+                        hid, {dd: {"rx": 0, "tx": 0, "billed": 0} for dd in all_days}
+                    )[d] = {"rx": rx, "tx": tx, "billed": billed}
 
             return {
                 "summary": {
@@ -621,18 +660,81 @@ class TrafficDB:
                     "hosts_online": online_count,
                     "today_rx": summary_today_rx,
                     "today_tx": summary_today_tx,
+                    "today_billed": summary_today_billed,
                     "cycle_rx": summary_cycle_rx,
                     "cycle_tx": summary_cycle_tx,
+                    "cycle_billed": summary_cycle_billed,
+                    "landing_today_billed": landing_today_billed,
+                    "landing_cycle_billed": landing_cycle_billed,
+                    "relay_today_billed": relay_today_billed,
+                    "relay_cycle_billed": relay_cycle_billed,
                 },
                 "hosts": hosts_out,
                 "daily_series": [
-                    {"day": d, "rx": series_total[d]["rx"], "tx": series_total[d]["tx"]} for d in all_days
+                    {
+                        "day": d,
+                        "rx": series_total[d]["rx"],
+                        "tx": series_total[d]["tx"],
+                        "billed": series_total[d]["billed"],
+                    }
+                    for d in all_days
                 ],
                 "daily_by_host": {
-                    hid: [{"day": d, "rx": m[d]["rx"], "tx": m[d]["tx"]} for d in all_days]
+                    hid: [
+                        {"day": d, "rx": m[d]["rx"], "tx": m[d]["tx"], "billed": m[d]["billed"]}
+                        for d in all_days
+                    ]
                     for hid, m in series_by_host.items()
                 },
             }
+
+    def get_subscription_userinfo(self, scope: str = "landing") -> dict[str, Any] | None:
+        """Build Clash/Mihomo `subscription-userinfo` header from monitored hosts respecting each host's quota_mode."""
+        scope = str(scope or "landing").strip()
+        if scope == "off":
+            return None
+        dash = self.get_dashboard(days=1)
+        hosts = dash["hosts"]
+        if scope == "landing":
+            selected = [h for h in hosts if h.get("role") != "relay"]
+        elif scope == "relay":
+            selected = [h for h in hosts if h.get("role") == "relay"]
+        elif scope == "all":
+            selected = list(hosts)
+        else:
+            selected = [h for h in hosts if h.get("host_id") == scope]
+            if not selected:
+                selected = [h for h in hosts if h.get("role") != "relay"]
+
+        if not selected:
+            return None
+
+        upload = 0
+        download = 0
+        total = 0
+        for h in selected:
+            nic = h.get("nic_stats") or {}
+            c_rx = int(nic.get("cycle_rx", 0))
+            c_tx = int(nic.get("cycle_tx", 0))
+            mode = h.get("quota_mode", "tx")
+            if mode == "tx":
+                download += c_tx
+            elif mode == "rx":
+                upload += c_rx
+            else:
+                upload += c_rx
+                download += c_tx
+            total += int(h.get("quota_bytes", 0))
+
+        header = f"upload={upload}; download={download}; total={total}"
+        return {
+            "scope": scope,
+            "upload": upload,
+            "download": download,
+            "used": upload + download,
+            "total": total,
+            "header": header,
+        }
 
     @staticmethod
     def _row_to_host(row: sqlite3.Row) -> dict[str, Any]:

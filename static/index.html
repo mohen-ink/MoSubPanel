@@ -138,6 +138,10 @@
                     <option value="__all__">全部服务器</option>
                   </select>
                 </div>
+                <div class="segmented" id="chart-mode" role="tablist" aria-label="统计口径">
+                  <button data-mode="billed" class="active">计费口径</button>
+                  <button data-mode="both">双向原始</button>
+                </div>
                 <div class="segmented" id="chart-days" role="tablist" aria-label="时间范围">
                   <button data-days="7">7 天</button>
                   <button data-days="14" class="active">14 天</button>
@@ -301,6 +305,18 @@
                     <input id="set-token" class="input mono" />
                     <button type="button" class="btn btn-soft" id="btn-regen-token"><i data-icon="refresh"></i>重新生成</button>
                   </span>
+                </label>
+                <label class="field">
+                  <span class="field-label">订阅回传流量口径 <em>subscription-userinfo</em></span>
+                  <div class="select-wrap">
+                    <select id="set-sub-traffic-scope" class="input">
+                      <option value="landing">汇总全部落地机（推荐）</option>
+                      <option value="relay">仅统计中转机</option>
+                      <option value="all">汇总全部服务器</option>
+                      <option value="off">关闭回传</option>
+                    </select>
+                  </div>
+                  <span class="field-hint" id="set-sub-userinfo-preview">Clash / Mihomo 客户端将自动显示已用与剩余流量条</span>
                 </label>
                 <label class="field">
                   <span class="field-label">上游合并订阅 URL <em>可选</em></span>

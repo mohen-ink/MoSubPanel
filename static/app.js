@@ -15,6 +15,7 @@
     traffic: null,
     chartDays: 14,
     chartHost: "__all__",
+    chartMode: "billed",
     hostFilter: "all",
     nodeFilter: "all",
     nodeQuery: "",
@@ -629,16 +630,22 @@
       0
     );
     const relayCount = state.nodes.filter((n) => n.enabled && n.relay && n.relay.enabled).length;
-    const split = (rx, tx) => {
-      const tot = rx + tx;
-      const r = tot ? (rx / tot) * 100 : 50;
-      return `<div class="kpi-split" title="入 ${r.toFixed(0)}% · 出 ${(100 - r).toFixed(0)}%"><i class="rx" style="width:${tot ? r : 0}%"></i><i class="tx" style="width:${tot ? 100 - r : 0}%"></i></div>`;
+    const split = (a, b, labelA = "落地", labelB = "中转") => {
+      const tot = a + b;
+      const r = tot ? (a / tot) * 100 : 50;
+      return `<div class="kpi-split" title="${labelA} ${r.toFixed(0)}% · ${labelB} ${(100 - r).toFixed(0)}%"><i class="rx" style="width:${tot ? r : 0}%"></i><i class="tx" style="width:${tot ? 100 - r : 0}%"></i></div>`;
     };
     const big = (b) => {
       const [v, u] = bytesParts(b);
       return `${v}<small>${u}</small>`;
     };
     const offline = s.hosts_total - s.hosts_online;
+    const todayBilled = s.today_billed ?? (s.today_rx + s.today_tx);
+    const cycleBilled = s.cycle_billed ?? (s.cycle_rx + s.cycle_tx);
+    const lToday = s.landing_today_billed ?? 0;
+    const rToday = s.relay_today_billed ?? 0;
+    const lCycle = s.landing_cycle_billed ?? 0;
+    const rCycle = s.relay_cycle_billed ?? 0;
     $("#traffic-kpis").innerHTML = `
       <div class="kpi-card" style="--kpi-glow:var(--green-soft);--kpi-color:var(--green)">
         <div class="kpi-head"><span class="kpi-label">在线服务器</span><span class="kpi-ico">${icon("server")}</span></div>
@@ -646,16 +653,16 @@
         <div class="kpi-sub">${offline > 0 ? `<span style="color:var(--red)">● ${offline} 台离线</span>` : `<span style="color:var(--green)">● 全部在线</span>`}<span>心跳 30s</span></div>
       </div>
       <div class="kpi-card" style="--kpi-glow:var(--rx-soft);--kpi-color:var(--rx)">
-        <div class="kpi-head"><span class="kpi-label">今日总流量</span><span class="kpi-ico">${icon("activity")}</span></div>
-        <div class="kpi-value">${big(s.today_rx + s.today_tx)}</div>
-        <div class="kpi-sub"><span class="rx-c">↓ ${fmtBytes(s.today_rx)}</span><span class="tx-c">↑ ${fmtBytes(s.today_tx)}</span></div>
-        ${split(s.today_rx, s.today_tx)}
+        <div class="kpi-head"><span class="kpi-label">今日计费流量</span><span class="kpi-ico">${icon("activity")}</span></div>
+        <div class="kpi-value">${big(todayBilled)}</div>
+        <div class="kpi-sub"><span class="rx-c">落地 ${fmtBytes(lToday)}</span><span class="tx-c">中转 ${fmtBytes(rToday)}</span></div>
+        ${split(lToday, rToday)}
       </div>
       <div class="kpi-card" style="--kpi-glow:var(--tx-soft);--kpi-color:var(--tx)">
-        <div class="kpi-head"><span class="kpi-label">本周期累计</span><span class="kpi-ico">${icon("calendar")}</span></div>
-        <div class="kpi-value">${big(s.cycle_rx + s.cycle_tx)}</div>
-        <div class="kpi-sub"><span class="rx-c">↓ ${fmtBytes(s.cycle_rx)}</span><span class="tx-c">↑ ${fmtBytes(s.cycle_tx)}</span></div>
-        ${split(s.cycle_rx, s.cycle_tx)}
+        <div class="kpi-head"><span class="kpi-label">本周期计费累计</span><span class="kpi-ico">${icon("calendar")}</span></div>
+        <div class="kpi-value">${big(cycleBilled)}</div>
+        <div class="kpi-sub"><span class="rx-c">落地 ${fmtBytes(lCycle)}</span><span class="tx-c">中转 ${fmtBytes(rCycle)}</span></div>
+        ${split(lCycle, rCycle)}
       </div>
       <div class="kpi-card">
         <div class="kpi-head"><span class="kpi-label">订阅生效节点</span><span class="kpi-ico">${icon("layers")}</span></div>
@@ -749,10 +756,10 @@
          </div>`
       : `<div class="quota-box">
            <div class="quota-head">
-             <span>本周期 · 自 ${esc(h.cycle_start)} · 主网卡 ${esc(h.nic || "自动")}</span>
-             <span class="faint">未设额度</span>
+             <span>本周期 · ${qModeLabel} · 自 ${esc(h.cycle_start)}</span>
+             <span class="num"><strong style="color:var(--text)">计费 ${fmtBytes(nic.cycle_billed ?? h.quota_used_bytes)}</strong></span>
            </div>
-           <div class="quota-dual"><span class="rx-c">↓ ${fmtBytes(nic.cycle_rx)}</span><span class="tx-c">↑ ${fmtBytes(nic.cycle_tx)}</span><span class="faint">合计 ${fmtBytes((nic.cycle_rx || 0) + (nic.cycle_tx || 0))}</span></div>
+           <div class="quota-dual"><span class="rx-c">↓ ${fmtBytes(nic.cycle_rx)}</span><span class="tx-c">↑ ${fmtBytes(nic.cycle_tx)}</span><span class="faint">未设额度</span></div>
          </div>`;
 
     const ports = h.port_stats || [];
@@ -762,14 +769,14 @@
            <button class="ports-toggle" data-ports-toggle="${esc(h.host_id)}">${icon("chevDown", "chev")}端口流量明细<span class="badge">${ports.length}</span></button>
            <div class="ports-body table-wrap">
              <table class="data-table compact responsive">
-               <thead><tr><th>端口 / 标签</th><th>今日 入 / 出</th><th>本周期 入 / 出</th><th class="text-right">累计</th></tr></thead>
+               <thead><tr><th>端口 / 标签</th><th>今日 入 / 出</th><th>本周期 入 / 出</th><th class="text-right">计费累计</th></tr></thead>
                <tbody>
                  ${ports.map((p) => `
                    <tr>
                      <td data-label=""><span class="port-label"><strong>${esc(p.label)}</strong><span class="badge mono">${esc(String(p.proto || "").toUpperCase())}/${esc(p.port)}</span></span></td>
                      <td class="num" data-label="今日"><span class="pair"><span class="rx-c">${fmtBytes(p.today_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(p.today_tx)}</span></span></td>
                      <td class="num" data-label="本周期"><span class="pair"><span class="rx-c">${fmtBytes(p.cycle_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(p.cycle_tx)}</span></span></td>
-                     <td class="num text-right" data-label="累计"><span class="cell-strong">${fmtBytes((p.total_rx || 0) + (p.total_tx || 0))}</span></td>
+                     <td class="num text-right" data-label="计费累计" title="按 ${qModeLabel} 计费 · 入 ${fmtBytes(p.total_rx)} / 出 ${fmtBytes(p.total_tx)}"><span class="cell-strong">${fmtBytes(p.total_billed ?? ((p.total_rx || 0) + (p.total_tx || 0)))}</span></td>
                    </tr>`).join("")}
                </tbody>
              </table>
@@ -865,22 +872,34 @@
     const wrap = $("#traffic-chart");
     const series = state.chartHost === "__all__"
       ? t.daily_series
-      : (t.daily_by_host[state.chartHost] || t.daily_series.map((d) => ({ day: d.day, rx: 0, tx: 0 })));
+      : (t.daily_by_host[state.chartHost] || t.daily_series.map((d) => ({ day: d.day, rx: 0, tx: 0, billed: 0 })));
 
-    const hostName = state.chartHost === "__all__"
-      ? "全部服务器"
-      : ((t.hosts.find((h) => h.host_id === state.chartHost) || {}).display_name || state.chartHost);
-    $("#chart-subtitle").textContent = `${hostName} · 近 ${state.chartDays} 天每日入站 / 出站（主网卡）`;
+    const selHostObj = state.chartHost === "__all__" ? null : t.hosts.find((h) => h.host_id === state.chartHost);
+    const hostName = selHostObj ? (selHostObj.display_name || selHostObj.host_id) : "全部服务器";
+    const isBilledMode = state.chartMode === "billed";
+    const modeDesc = isBilledMode
+      ? (selHostObj
+        ? (selHostObj.quota_mode === "tx" ? "仅出站 TX 计费" : selHostObj.quota_mode === "rx" ? "仅入站 RX 计费" : "双向 RX+TX 计费")
+        : "按各机计费口径汇总")
+      : "双向原始入站 / 出站";
+    $("#chart-subtitle").textContent = `${hostName} · 近 ${state.chartDays} 天 · ${modeDesc}`;
 
-    // stats
+    const dayVal = (d) => (isBilledMode ? (d.billed ?? (d.rx + d.tx)) : (d.rx + d.tx));
     const sumRx = series.reduce((a, d) => a + d.rx, 0);
     const sumTx = series.reduce((a, d) => a + d.tx, 0);
-    const peak = series.reduce((best, d) => (d.rx + d.tx > best.v ? { v: d.rx + d.tx, day: d.day } : best), { v: 0, day: "" });
-    $("#chart-stats").innerHTML = `
-      <div class="chart-stat"><span><i class="legend-dot" style="background:var(--rx)"></i>入站 RX</span><strong>${fmtBytes(sumRx)}</strong></div>
-      <div class="chart-stat"><span><i class="legend-dot" style="background:var(--tx)"></i>出站 TX</span><strong>${fmtBytes(sumTx)}</strong></div>
-      <div class="chart-stat"><span>日均</span><strong>${fmtBytes((sumRx + sumTx) / Math.max(1, series.length))}</strong></div>
-      <div class="chart-stat"><span>峰值${peak.day ? ` · ${peak.day.slice(5)}` : ""}</span><strong>${fmtBytes(peak.v)}</strong></div>`;
+    const sumBilled = series.reduce((a, d) => a + (d.billed ?? (d.rx + d.tx)), 0);
+    const peak = series.reduce((best, d) => (dayVal(d) > best.v ? { v: dayVal(d), day: d.day } : best), { v: 0, day: "" });
+    $("#chart-stats").innerHTML = isBilledMode
+      ? `
+        <div class="chart-stat"><span><i class="legend-dot" style="background:var(--tx)"></i>计费汇总</span><strong>${fmtBytes(sumBilled)}</strong></div>
+        <div class="chart-stat"><span><i class="legend-dot" style="background:var(--rx)"></i>入站参考 RX</span><strong>${fmtBytes(sumRx)}</strong></div>
+        <div class="chart-stat"><span>日均计费</span><strong>${fmtBytes(sumBilled / Math.max(1, series.length))}</strong></div>
+        <div class="chart-stat"><span>峰值${peak.day ? ` · ${peak.day.slice(5)}` : ""}</span><strong>${fmtBytes(peak.v)}</strong></div>`
+      : `
+        <div class="chart-stat"><span><i class="legend-dot" style="background:var(--rx)"></i>入站 RX</span><strong>${fmtBytes(sumRx)}</strong></div>
+        <div class="chart-stat"><span><i class="legend-dot" style="background:var(--tx)"></i>出站 TX</span><strong>${fmtBytes(sumTx)}</strong></div>
+        <div class="chart-stat"><span>日均双向</span><strong>${fmtBytes((sumRx + sumTx) / Math.max(1, series.length))}</strong></div>
+        <div class="chart-stat"><span>峰值${peak.day ? ` · ${peak.day.slice(5)}` : ""}</span><strong>${fmtBytes(peak.v)}</strong></div>`;
 
     const W = Math.max(280, wrap.clientWidth || 800);
     const H = Math.max(160, wrap.clientHeight || 240);
@@ -891,7 +910,7 @@
     const n = Math.max(1, series.length);
     const step = plotW / n;
     const barW = Math.max(3, Math.min(30, step * 0.58));
-    const maxTotal = Math.max(0, ...series.map((d) => d.rx + d.tx));
+    const maxTotal = Math.max(0, ...series.map(dayVal));
     const scale = niceScale(maxTotal || 1024);
     const maxVal = scale.max;
 
@@ -909,19 +928,29 @@
     series.forEach((d, i) => {
       const cx = padL + i * step + step / 2;
       const x = cx - barW / 2;
-      const rxH = (d.rx / maxVal) * plotH;
-      const txH = (d.tx / maxVal) * plotH;
       const base = padT + plotH;
-      const rxY = base - rxH;
-      const txY = rxY - txH;
       const r = Math.min(4, barW / 3);
-      const rxPath = txH > 0.5 ? (rxH > 0 ? `<rect class="bar-rx" x="${x}" y="${rxY}" width="${barW}" height="${rxH}"/>` : "") : `<path class="bar-rx" d="${topRoundedRect(x, rxY, barW, rxH, r)}"/>`;
-      const txPath = txH > 0.5 ? `<path class="bar-tx" d="${topRoundedRect(x, txY, barW, txH + 0.5, r)}"/>` : "";
+      let barsHtml = "";
+      if (isBilledMode && (!selHostObj || selHostObj.quota_mode !== "total")) {
+        const bVal = d.billed ?? d.tx;
+        const bH = (bVal / maxVal) * plotH;
+        const bY = base - bH;
+        const cls = selHostObj && selHostObj.quota_mode === "rx" ? "bar-rx" : "bar-tx";
+        barsHtml = bH > 0.5 ? `<path class="${cls}" d="${topRoundedRect(x, bY, barW, bH, r)}"/>` : "";
+      } else {
+        const rxH = (d.rx / maxVal) * plotH;
+        const txH = (d.tx / maxVal) * plotH;
+        const rxY = base - rxH;
+        const txY = rxY - txH;
+        const rxPath = txH > 0.5 ? (rxH > 0 ? `<rect class="bar-rx" x="${x}" y="${rxY}" width="${barW}" height="${rxH}"/>` : "") : `<path class="bar-rx" d="${topRoundedRect(x, rxY, barW, rxH, r)}"/>`;
+        const txPath = txH > 0.5 ? `<path class="bar-tx" d="${topRoundedRect(x, txY, barW, txH + 0.5, r)}"/>` : "";
+        barsHtml = rxPath + txPath;
+      }
       const showLabel = (n - 1 - i) % labelEvery === 0;
       cols += `
         <g class="col" data-i="${i}">
           <rect class="col-bg" x="${padL + i * step + 1}" y="${padT}" width="${Math.max(1, step - 2)}" height="${plotH}" rx="6"/>
-          <g class="bars" style="animation-delay:${i * 18}ms">${rxPath}${txPath}</g>
+          <g class="bars" style="animation-delay:${i * 18}ms">${barsHtml}</g>
           ${showLabel ? `<text class="axis-label" x="${cx}" y="${H - 6}" text-anchor="middle">${d.day.slice(5)}</text>` : ""}
         </g>`;
     });
@@ -966,10 +995,11 @@
         svg.classList.add("hovering");
         tip.innerHTML = `
           <div class="tt-day">${esc(d.day)} <span class="faint">${weekday(d.day)}</span></div>
+          <div class="tt-row"><span>计费流量</span><b>${fmtBytes(d.billed ?? (d.rx + d.tx))}</b></div>
+          <div class="tt-sep"></div>
           <div class="tt-row"><span><i class="legend-dot" style="background:var(--rx)"></i>入站 RX</span><b>${fmtBytes(d.rx)}</b></div>
           <div class="tt-row"><span><i class="legend-dot" style="background:var(--tx)"></i>出站 TX</span><b>${fmtBytes(d.tx)}</b></div>
-          <div class="tt-sep"></div>
-          <div class="tt-row"><span>合计</span><b>${fmtBytes(d.rx + d.tx)}</b></div>`;
+          <div class="tt-row"><span class="faint">双向合计</span><b class="faint">${fmtBytes(d.rx + d.tx)}</b></div>`;
         tip.classList.remove("hidden");
         lastIdx = i;
       }
@@ -997,6 +1027,13 @@
     ro.observe(wrap);
   })();
 
+  $("#chart-mode").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-mode]");
+    if (!b || b.classList.contains("active")) return;
+    $$("#chart-mode button").forEach((x) => x.classList.toggle("active", x === b));
+    state.chartMode = b.dataset.mode;
+    renderTrafficChart();
+  });
   $("#chart-days").addEventListener("click", (e) => {
     const b = e.target.closest("[data-days]");
     if (!b || b.classList.contains("active")) return;
@@ -2356,6 +2393,27 @@
       $("#set-token").value = s.token || "";
       $("#set-upstream-url").value = s.upstream_url || "";
       $("#set-prepend-nodes").checked = !!s.prepend_nodes;
+      const scopeSel = $("#set-sub-traffic-scope");
+      if (scopeSel) {
+        const baseOpts = [
+          `<option value="landing">汇总全部落地机（推荐）</option>`,
+          `<option value="relay">仅统计中转机</option>`,
+          `<option value="all">汇总全部服务器</option>`,
+          `<option value="off">关闭回传</option>`,
+        ];
+        const hostOpts = (s.hosts_options || []).map(
+          (h) => `<option value="${esc(h.host_id)}">仅单机：${esc(h.display_name || h.host_id)}</option>`
+        );
+        scopeSel.innerHTML = baseOpts.join("") + (hostOpts.length ? `<optgroup label="指定单台服务器">${hostOpts.join("")}</optgroup>` : "");
+        scopeSel.value = s.sub_traffic_scope || "landing";
+      }
+      const prevEl = $("#set-sub-userinfo-preview");
+      if (prevEl) {
+        const u = s.sub_userinfo;
+        prevEl.textContent = u
+          ? `当前回传：已用 ${fmtBytes(u.used)} / 总额度 ${u.total > 0 ? fmtBytes(u.total) : "不限 (0)"} · Header: ${u.header}`
+          : "已关闭订阅流量头回传";
+      }
     }
     $("#set-agent-token").value = s.agent_token || "";
   }
@@ -2372,6 +2430,7 @@
             relay_host: $("#set-relay-host").value.trim(),
             relay_port_start: Number($("#set-relay-port-start").value || 24431),
             token: $("#set-token").value.trim(),
+            sub_traffic_scope: $("#set-sub-traffic-scope").value,
             upstream_url: $("#set-upstream-url").value.trim(),
             prepend_nodes: $("#set-prepend-nodes").checked,
           }),
