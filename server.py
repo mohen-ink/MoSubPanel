@@ -44,6 +44,7 @@ from realm import (
     render_realm_toml,
     restart_realm_service,
     save_realm_config,
+    schedule_realm_restart,
     sync_managed_endpoints,
 )
 from storage import ConfigStore, TrafficDB
@@ -133,9 +134,9 @@ def _sync_realm_and_reload(cfg: dict[str, Any], prev_ports: set[int]) -> dict[st
     realm_path = cfg.get("realm_config_path", "/etc/realm/config.toml")
     realm_svc = cfg.get("realm_service_name", "realm.service")
     _, hints = sync_managed_endpoints(realm_path, managed, prev_ports)
-    ok, msg = restart_realm_service(realm_svc)
+    ok, msg = schedule_realm_restart(realm_svc, delay=1.2)
     _sync_relay_host_ports(cfg)
-    return {"restarted": ok, "message": msg, "firewall_hints": hints}
+    return {"restarted": ok, "message": "已写入配置，Realm 将在 1 秒内平滑重载", "firewall_hints": hints}
 
 
 def _enrich_nodes(cfg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -781,14 +782,14 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     build_endpoint_entry(listen_port, remote_host, remote_port, proto)
                 )
                 save_realm_config(realm_path, rcfg)
-                ok, msg = restart_realm_service(cfg.get("realm_service_name", "realm.service"))
+                ok, _ = schedule_realm_restart(cfg.get("realm_service_name", "realm.service"), delay=1.2)
                 _sync_relay_host_ports(cfg)
                 self._send_json(
                     200,
                     {
                         "ok": True,
                         "restarted": ok,
-                        "message": msg,
+                        "message": "已写入配置，Realm 将在 1 秒内平滑重载",
                         "firewall_hint": {
                             "port": listen_port,
                             "protocols": ["TCP", "UDP"] if proto == "both" else [proto.upper()],
@@ -798,8 +799,8 @@ class MoSubHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/realm/restart":
-                ok, msg = restart_realm_service(cfg.get("realm_service_name", "realm.service"))
-                self._send_json(200, {"ok": ok, "message": msg})
+                ok, _ = schedule_realm_restart(cfg.get("realm_service_name", "realm.service"), delay=1.2)
+                self._send_json(200, {"ok": ok, "message": "Realm 将在 1 秒内重载"})
                 return
 
             if path == "/api/traffic/hosts":
@@ -982,9 +983,9 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     self._send_json(404, {"error": f"未找到端口 {port} 的转发规则"})
                     return
                 save_realm_config(realm_path, rcfg)
-                ok, msg = restart_realm_service(cfg.get("realm_service_name", "realm.service"))
+                ok, _ = schedule_realm_restart(cfg.get("realm_service_name", "realm.service"), delay=1.2)
                 _sync_relay_host_ports(cfg)
-                self._send_json(200, {"ok": True, "restarted": ok, "message": msg})
+                self._send_json(200, {"ok": True, "restarted": ok, "message": "已删除，Realm 将在 1 秒内平滑重载"})
                 return
 
             if path.startswith("/api/traffic/hosts/"):

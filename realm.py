@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 import tomllib
 from datetime import datetime
 from pathlib import Path
@@ -201,6 +202,30 @@ def allocate_next_port(config_path: str, used_ports: set[int], start_port: int =
     while port in occupied and port < 65535:
         port += 1
     return port
+
+
+_restart_lock = threading.Lock()
+_pending_timer: threading.Timer | None = None
+
+
+def schedule_realm_restart(service_name: str = "realm.service", delay: float = 1.2) -> tuple[bool, str]:
+    """
+    Restart realm.service asynchronously after a short delay so the HTTP response
+    can finish flush/delivery even when the admin accesses the panel through Realm itself.
+    """
+    global _pending_timer
+    with _restart_lock:
+        if _pending_timer is not None:
+            _pending_timer.cancel()
+
+        def _do_restart():
+            restart_realm_service(service_name)
+
+        t = threading.Timer(delay, _do_restart)
+        t.daemon = True
+        _pending_timer = t
+        t.start()
+    return True, "scheduled"
 
 
 def restart_realm_service(service_name: str = "realm.service") -> tuple[bool, str]:
