@@ -1,0 +1,21 @@
+[Unit]
+Description=MoSubPanel - Subscription, Realm Relay & Traffic Manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/mohen/xray-clash-sub
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /root/mohen/xray-clash-sub/server.py
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=15
+StandardOutput=append:/root/mohen/xray-clash-sub/logs/server.log
+StandardError=append:/root/mohen/xray-clash-sub/logs/server.log
+
+[Install]
+WantedBy=multi-user.target

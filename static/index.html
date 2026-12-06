@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0a0c10" />
+  <title>MoSubPanel · 订阅 · 中转 · 流量控制台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c8cff'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath d='M8 22V10l8 7 8-7v12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("mosub-theme");
+        if (!t) t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <!-- Boot splash -->
+  <div id="boot-view" class="boot-screen">
+    <div class="logo-mark lg"><svg viewBox="0 0 24 24"><path d="M5 18V6l7 6 7-6v12"/></svg></div>
+    <div class="boot-bar"><span></span></div>
+  </div>
+
+  <!-- ============ Login ============ -->
+  <div id="login-view" class="login-screen hidden">
+    <div class="login-ambient" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="logo-mark lg"><svg viewBox="0 0 24 24"><path d="M5 18V6l7 6 7-6v12"/></svg></div>
+        <h1>MoSubPanel</h1>
+        <p>订阅管理 · Realm 中转 · 多机流量监控</p>
+      </div>
+      <form id="login-form" autocomplete="on">
+        <label class="field">
+          <span class="field-label">管理员密码</span>
+          <span class="input-affix">
+            <i data-icon="lock"></i>
+            <input id="login-password" type="password" class="input" placeholder="请输入管理员密码" autocomplete="current-password" required />
+            <button type="button" class="affix-btn" data-reveal="login-password" title="显示 / 隐藏密码"><i data-icon="eye"></i></button>
+          </span>
+        </label>
+        <div id="login-error" class="form-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block" id="login-btn">
+          <span>登录控制台</span><i data-icon="arrowRight"></i>
+        </button>
+      </form>
+      <div class="login-foot">
+        <span class="muted">会话通过 HttpOnly Cookie 安全保持</span>
+        <button type="button" class="btn-icon sm" data-theme-toggle title="切换主题"><i data-icon="theme"></i></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ App ============ -->
+  <div id="app-view" class="app-shell hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <div class="logo-mark"><svg viewBox="0 0 24 24"><path d="M5 18V6l7 6 7-6v12"/></svg></div>
+        <div class="brand-text">
+          <div class="brand-title">MoSubPanel</div>
+          <div class="brand-sub" id="sidebar-profile">MoVPN</div>
+        </div>
+      </div>
+
+      <div class="nav-caption">控制台</div>
+      <nav class="nav-list" aria-label="主导航">
+        <button class="nav-item active" data-tab="traffic"><i data-icon="activity"></i><span>流量统计</span><kbd>1</kbd></button>
+        <button class="nav-item" data-tab="nodes"><i data-icon="layers"></i><span>节点 &amp; 订阅</span><span class="nav-count" id="nav-count-nodes"></span><kbd>2</kbd></button>
+        <button class="nav-item" data-tab="realm"><i data-icon="route"></i><span>Realm 中转</span><span class="nav-dot" id="nav-dot-realm"></span><kbd>3</kbd></button>
+        <button class="nav-item" data-tab="settings"><i data-icon="sliders"></i><span>系统设置</span><kbd>4</kbd></button>
+      </nav>
+
+      <div class="sidebar-card">
+        <div class="sidebar-card-head">
+          <span class="muted">订阅链接</span>
+          <span class="live-dot" title="服务在线"></span>
+        </div>
+        <code class="sidebar-sub" id="sidebar-sub-url">—</code>
+        <div class="sidebar-card-actions">
+          <button class="btn btn-soft btn-xs" data-copy-sub><i data-icon="copy"></i>复制</button>
+          <button class="btn btn-soft btn-xs" data-show-qr><i data-icon="qr"></i>二维码</button>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-ghost btn-sm" data-theme-toggle title="切换主题"><i data-icon="theme"></i><span class="theme-label">主题</span></button>
+        <button class="btn btn-ghost btn-sm" id="btn-logout" title="退出登录"><i data-icon="logout"></i><span>退出</span></button>
+      </div>
+    </aside>
+
+    <main class="main-area" id="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="topbar-brand-mobile">
+            <div class="logo-mark sm"><svg viewBox="0 0 24 24"><path d="M5 18V6l7 6 7-6v12"/></svg></div>
+          </div>
+          <div class="topbar-titles">
+            <h2 id="page-title">流量统计</h2>
+            <span class="topbar-meta" id="page-meta">实时监控各落地机与中转端口流量</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="sync-pill" id="sync-pill" title="数据同步状态"><span class="sync-dot"></span><span id="sync-text">—</span></span>
+          <button class="btn-icon" id="btn-refresh" title="刷新 (R)"><i data-icon="refresh"></i></button>
+          <button class="btn-icon mobile-only" data-theme-toggle title="切换主题"><i data-icon="theme"></i></button>
+          <button class="btn btn-primary btn-sm" data-copy-sub id="btn-copy-sub-quick"><i data-icon="link"></i><span>复制订阅</span></button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- Firewall reminder -->
+        <div id="fw-banner" class="banner banner-warn hidden" role="status">
+          <div class="banner-ico"><i data-icon="shield"></i></div>
+          <div class="banner-body">
+            <strong>防火墙放行提醒</strong>
+            <span id="fw-banner-text"></span>
+          </div>
+          <button class="btn-icon sm" id="fw-banner-close" title="知道了"><i data-icon="x"></i></button>
+        </div>
+
+        <!-- ============ TAB: Traffic ============ -->
+        <section id="tab-traffic" class="tab-panel" data-panel="traffic">
+          <div class="kpi-grid" id="traffic-kpis"></div>
+
+          <div class="card chart-card">
+            <div class="card-head">
+              <div class="card-titles">
+                <h3>流量趋势</h3>
+                <span class="muted" id="chart-subtitle">每日入站 / 出站（主网卡）</span>
+              </div>
+              <div class="card-tools">
+                <div class="select-wrap">
+                  <select id="chart-host-select" class="input input-sm" aria-label="选择服务器">
+                    <option value="__all__">全部服务器</option>
+                  </select>
+                </div>
+                <div class="segmented" id="chart-days" role="tablist" aria-label="时间范围">
+                  <button data-days="7">7 天</button>
+                  <button data-days="14" class="active">14 天</button>
+                  <button data-days="30">30 天</button>
+                </div>
+              </div>
+            </div>
+            <div class="chart-stats" id="chart-stats"></div>
+            <div id="traffic-chart" class="chart-wrap"></div>
+          </div>
+
+          <div class="section-bar">
+            <div class="section-titles">
+              <h3>服务器</h3>
+              <span class="muted" id="hosts-caption">网卡与端口流量明细</span>
+            </div>
+            <div class="section-tools">
+              <div class="segmented sm" id="host-filter">
+                <button data-filter="all" class="active">全部</button>
+                <button data-filter="landing">落地机</button>
+                <button data-filter="relay">中转机</button>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btn-add-host"><i data-icon="plus"></i><span>添加服务器</span></button>
+            </div>
+          </div>
+          <div id="hosts-grid" class="hosts-grid"></div>
+        </section>
+
+        <!-- ============ TAB: Nodes ============ -->
+        <section id="tab-nodes" class="tab-panel hidden" data-panel="nodes">
+          <div class="card sub-hero">
+            <div class="sub-hero-main">
+              <div class="sub-hero-label">
+                <span class="chip chip-accent"><i data-icon="zap"></i>Clash Meta · Mihomo</span>
+                <span class="muted" id="sub-node-count"></span>
+              </div>
+              <div class="sub-url-box">
+                <code id="sub-url-display" class="sub-url">加载中…</code>
+                <button class="btn-icon sm" data-copy-sub title="复制订阅链接"><i data-icon="copy"></i></button>
+              </div>
+              <div class="sub-hero-actions">
+                <button class="btn btn-primary btn-sm" data-copy-sub id="btn-copy-sub"><i data-icon="copy"></i>复制链接</button>
+                <button class="btn btn-soft btn-sm" id="btn-copy-sub-path"><i data-icon="link"></i>路径版</button>
+                <button class="btn btn-soft btn-sm" id="btn-preview-yaml"><i data-icon="code"></i>YAML 预览</button>
+                <button class="btn btn-soft btn-sm" data-show-qr><i data-icon="qr"></i>二维码</button>
+              </div>
+            </div>
+            <div class="sub-hero-qr" id="sub-hero-qr" title="点击放大" data-show-qr></div>
+          </div>
+
+          <div class="toolbar">
+            <div class="search-box">
+              <i data-icon="search"></i>
+              <input id="node-search" class="input" type="search" placeholder="搜索节点名称、地址、SNI…  ( / )" autocomplete="off" />
+            </div>
+            <div class="segmented sm" id="node-filter">
+              <button data-filter="all" class="active">全部</button>
+              <button data-filter="enabled">启用</button>
+              <button data-filter="relay">已中转</button>
+              <button data-filter="disabled">禁用</button>
+            </div>
+            <div class="toolbar-spacer"></div>
+            <button class="btn btn-soft btn-sm" id="btn-batch-import"><i data-icon="clipboard"></i><span>批量导入</span></button>
+            <button class="btn btn-primary btn-sm" id="btn-add-node"><i data-icon="plus"></i><span>添加节点</span></button>
+          </div>
+
+          <div id="nodes-hint" class="list-hint hidden"></div>
+          <div id="nodes-list" class="nodes-list"></div>
+        </section>
+
+        <!-- ============ TAB: Realm ============ -->
+        <section id="tab-realm" class="tab-panel hidden" data-panel="realm">
+          <div class="card realm-hero">
+            <div class="realm-hero-main">
+              <div class="realm-orb" id="realm-orb"><i data-icon="route"></i></div>
+              <div>
+                <div class="realm-title-row">
+                  <h3>Realm 中转服务</h3>
+                  <span id="realm-state-badge" class="badge">检查中</span>
+                </div>
+                <div class="realm-meta" id="realm-meta">正在读取服务状态…</div>
+              </div>
+            </div>
+            <div class="realm-hero-actions">
+              <button class="btn btn-soft btn-sm" id="btn-view-toml"><i data-icon="file"></i>查看 TOML</button>
+              <button class="btn btn-soft btn-sm" id="btn-restart-realm"><i data-icon="refresh"></i>重载 Realm</button>
+              <button class="btn btn-primary btn-sm" id="btn-add-realm-ep"><i data-icon="plus"></i>自定义转发</button>
+            </div>
+          </div>
+
+          <div class="card flush">
+            <div class="card-head padded">
+              <div class="card-titles">
+                <h3>转发规则</h3>
+                <span class="muted" id="realm-ep-caption">endpoints</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table responsive">
+                <thead>
+                  <tr>
+                    <th>监听</th>
+                    <th>协议</th>
+                    <th>转发目标</th>
+                    <th>来源</th>
+                    <th class="text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="realm-endpoints-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card terminal-card">
+            <div class="terminal-head">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <span class="terminal-title">journalctl -u realm</span>
+              <div class="terminal-tools">
+                <button class="btn-icon sm" id="btn-logs-wrap" title="自动换行"><i data-icon="wrap"></i></button>
+                <button class="btn-icon sm" id="btn-copy-logs" title="复制日志"><i data-icon="copy"></i></button>
+              </div>
+            </div>
+            <pre id="realm-logs" class="terminal-body">加载中…</pre>
+          </div>
+        </section>
+
+        <!-- ============ TAB: Settings ============ -->
+        <section id="tab-settings" class="tab-panel hidden" data-panel="settings">
+          <div class="settings-grid">
+            <div class="card">
+              <div class="card-head">
+                <div class="card-titles">
+                  <h3>订阅与中转</h3>
+                  <span class="muted">影响订阅输出与 Realm 端口分配</span>
+                </div>
+              </div>
+              <form id="settings-form" class="form-stack">
+                <label class="field">
+                  <span class="field-label">订阅名称 <em>profile_name</em></span>
+                  <input id="set-profile-name" class="input" required />
+                </label>
+                <label class="field">
+                  <span class="field-label">公开访问地址 <em>public_base_url</em></span>
+                  <input id="set-public-url" class="input mono" placeholder="https://sub.example.com" />
+                  <span class="field-hint">用于生成订阅链接与 Agent 安装命令，留空则使用请求来源地址</span>
+                </label>
+                <div class="form-grid">
+                  <label class="field">
+                    <span class="field-label">中转公网 IP / 域名 <em>relay_host</em></span>
+                    <input id="set-relay-host" class="input mono" placeholder="1.2.3.4" />
+                  </label>
+                  <label class="field">
+                    <span class="field-label">中转起始端口</span>
+                    <input id="set-relay-port-start" type="number" class="input mono" min="1024" max="65535" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span class="field-label">订阅 Token</span>
+                  <span class="input-group">
+                    <input id="set-token" class="input mono" />
+                    <button type="button" class="btn btn-soft" id="btn-regen-token"><i data-icon="refresh"></i>重新生成</button>
+                  </span>
+                </label>
+                <label class="field">
+                  <span class="field-label">上游合并订阅 URL <em>可选</em></span>
+                  <input id="set-upstream-url" class="input mono" placeholder="https://… 留空为独立订阅" />
+                </label>
+                <label class="switch-row" for="set-prepend-nodes">
+                  <span class="switch-text">
+                    <strong>自建节点置顶</strong>
+                    <span class="muted">合并上游订阅时将自建节点排在前面（prepend_nodes）</span>
+                  </span>
+                  <span class="switch"><input type="checkbox" id="set-prepend-nodes" /><span class="switch-track"></span></span>
+                </label>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="btn-save-settings"><i data-icon="check"></i>保存配置</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="stack-col">
+              <div class="card">
+                <div class="card-head">
+                  <div class="card-titles">
+                    <h3>Agent 上报密钥</h3>
+                    <span class="muted">所有流量 Agent 使用此密钥向面板上报</span>
+                  </div>
+                </div>
+                <div class="input-group">
+                  <span class="input-affix grow">
+                    <i data-icon="key"></i>
+                    <input id="set-agent-token" type="password" class="input mono" readonly />
+                    <button type="button" class="affix-btn" data-reveal="set-agent-token" title="显示 / 隐藏"><i data-icon="eye"></i></button>
+                  </span>
+                  <button type="button" class="btn btn-soft" id="btn-copy-agent-token" title="复制"><i data-icon="copy"></i></button>
+                  <button type="button" class="btn btn-danger-soft" id="btn-regen-agent-token">重置</button>
+                </div>
+                <p class="field-hint spaced">重置后需在各服务器重新执行安装命令以更新密钥。</p>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <div class="card-titles">
+                    <h3>修改管理员密码</h3>
+                    <span class="muted">新密码至少 6 位</span>
+                  </div>
+                </div>
+                <form id="password-form" class="form-stack">
+                  <label class="field">
+                    <span class="field-label">当前密码</span>
+                    <input id="pw-old" type="password" class="input" autocomplete="current-password" required />
+                  </label>
+                  <div class="form-grid">
+                    <label class="field">
+                      <span class="field-label">新密码</span>
+                      <input id="pw-new" type="password" class="input" minlength="6" autocomplete="new-password" required />
+                    </label>
+                    <label class="field">
+                      <span class="field-label">确认新密码</span>
+                      <input id="pw-confirm" type="password" class="input" minlength="6" autocomplete="new-password" required />
+                    </label>
+                  </div>
+                  <div class="pw-meter" id="pw-meter"><span></span><span></span><span></span><span></span></div>
+                  <div class="form-actions">
+                    <button type="submit" class="btn btn-primary" id="btn-save-password"><i data-icon="lock"></i>更新密码</button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="card kbd-card">
+                <div class="card-head"><div class="card-titles"><h3>快捷键</h3></div></div>
+                <ul class="kbd-list">
+                  <li><span><kbd>1</kbd>–<kbd>4</kbd></span>切换页面</li>
+                  <li><span><kbd>R</kbd></span>刷新当前页</li>
+                  <li><span><kbd>/</kbd></span>搜索节点</li>
+                  <li><span><kbd>Esc</kbd></span>关闭弹窗</li>
+                  <li><span><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>弹窗内提交</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Mobile bottom navigation -->
+    <nav class="bottom-nav" aria-label="底部导航">
+      <button class="bn-item active" data-tab="traffic"><i data-icon="activity"></i><span>流量</span></button>
+      <button class="bn-item" data-tab="nodes"><i data-icon="layers"></i><span>节点</span></button>
+      <button class="bn-item" data-tab="realm"><i data-icon="route"></i><span>中转</span></button>
+      <button class="bn-item" data-tab="settings"><i data-icon="sliders"></i><span>设置</span></button>
+    </nav>
+  </div>
+
+  <!-- Generic modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" aria-hidden="true">
+    <div class="modal-dialog" id="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-header">
+        <div class="modal-titles">
+          <h3 id="modal-title">标题</h3>
+          <span class="muted" id="modal-subtitle"></span>
+        </div>
+        <button class="btn-icon sm" id="modal-close" title="关闭 (Esc)"><i data-icon="x"></i></button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Confirm dialog -->
+  <div id="confirm-backdrop" class="modal-backdrop confirm hidden" aria-hidden="true">
+    <div class="modal-dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="confirm-ico" id="confirm-ico"></div>
+      <h3 id="confirm-title"></h3>
+      <div class="confirm-msg" id="confirm-msg"></div>
+      <label class="check-row hidden" id="confirm-check-row"><input type="checkbox" id="confirm-check" /><span id="confirm-check-label"></span></label>
+      <div class="confirm-actions">
+        <button class="btn btn-ghost" id="confirm-cancel">取消</button>
+        <button class="btn btn-primary" id="confirm-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="tooltip" class="chart-tooltip hidden"></div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

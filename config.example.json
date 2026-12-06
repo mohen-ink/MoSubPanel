@@ -1,0 +1,33 @@
+{
+  "host": "0.0.0.0",
+  "port": 18900,
+  "token": "replace-with-your-sub-token",
+  "profile_name": "MoVPN",
+  "upstream_url": "",
+  "prepend_nodes": true,
+  "relay_host": "1.2.3.4",
+  "relay_port_start": 24431,
+  "realm_config_path": "/etc/realm/config.toml",
+  "realm_service_name": "realm.service",
+  "public_base_url": "https://sub.example.com",
+  "auth": {
+    "password_hash": "",
+    "session_secret": "",
+    "agent_token": ""
+  },
+  "nodes": [
+    {
+      "id": "n_example_01",
+      "name": "US-01",
+      "source_type": "uri",
+      "uri": "vless://uuid@example.com:443?security=reality&sni=apple.com&fp=chrome&pbk=xxx&sid=xxx&type=tcp#US-01",
+      "enabled": true,
+      "relay": {
+        "enabled": false,
+        "name": "YD-US-01",
+        "listen_port": null,
+        "protocol": "tcp"
+      }
+    }
+  ]
+}
