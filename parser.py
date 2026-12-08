@@ -239,17 +239,56 @@ def parse_uri(uri: str, custom_name: str | None = None) -> dict[str, Any] | None
             "udp": True,
         }
 
-    server = parsed.hostname or ""
-    if not server:
-        return None
-    port = parsed.port or 443
-    frag_name = urllib.parse.unquote(parsed.fragment) if parsed.fragment else f"{server}:{port}"
-    name = custom_name or frag_name
-
     if scheme == "vless":
-        uuid = urllib.parse.unquote(parsed.username or "")
-        network = qget("type", "tcp") or "tcp"
-        security = qget("security", "none") or "none"
+        sr_method = ""
+        if "@" not in parsed.netloc:
+            if not parsed.netloc:
+                return None
+            try:
+                decoded = _b64decode_padded(parsed.netloc).decode("utf-8").strip()
+            except Exception:
+                return None
+            if "@" not in decoded:
+                return None
+            sub = urllib.parse.urlsplit(f"vless://{decoded}")
+            server = sub.hostname or ""
+            try:
+                port = sub.port or 443
+            except ValueError:
+                return None
+            if sub.password is not None:
+                sr_method = urllib.parse.unquote(sub.username or "")
+                uuid = urllib.parse.unquote(sub.password)
+            else:
+                uuid = urllib.parse.unquote(sub.username or "")
+        else:
+            server = parsed.hostname or ""
+            try:
+                port = parsed.port or 443
+            except ValueError:
+                return None
+            uuid = urllib.parse.unquote(parsed.username or "")
+
+        if not server or not uuid:
+            return None
+
+        raw_name = urllib.parse.unquote(parsed.fragment) if parsed.fragment else qget("remarks")
+        name = custom_name or raw_name or f"{server}:{port}"
+
+        raw_net = (qget("type") or qget("obfs") or "tcp").strip().lower()
+        network = {"": "tcp", "none": "tcp", "websocket": "ws"}.get(raw_net, raw_net)
+
+        security = qget("security").strip().lower()
+        if not security:
+            if qget("pbk"):
+                security = "reality"
+            elif qget("tls").strip().lower() in ("1", "true", "yes"):
+                security = "tls"
+            else:
+                security = "none"
+
+        udp_raw = qget("udp").strip().lower()
+        udp_enabled = udp_raw not in ("0", "false", "no") if udp_raw else True
 
         node = {
             "name": name,
@@ -259,22 +298,34 @@ def parse_uri(uri: str, custom_name: str | None = None) -> dict[str, Any] | None
             "uuid": QuotedStr(uuid),
             "network": network,
             "tls": security in ("tls", "reality"),
-            "udp": True,
+            "udp": udp_enabled,
         }
 
-        flow = qget("flow")
+        flow = qget("flow").strip()
+        if not flow:
+            xtls = qget("xtls").strip().lower()
+            if xtls == "2":
+                flow = "xtls-rprx-vision"
+            elif xtls == "1":
+                flow = "xtls-rprx-direct"
+            elif xtls and xtls not in ("0", "false", "no", "none"):
+                flow = xtls
         if flow:
             node["flow"] = flow
 
-        encryption = qget("encryption")
-        if encryption and encryption != "none":
+        encryption = qget("encryption").strip()
+        if not encryption and sr_method and sr_method.lower() not in ("none", "auto"):
+            encryption = sr_method
+        if encryption and encryption.lower() not in ("none", "auto"):
             node["encryption"] = QuotedStr(encryption)
 
+        sni = qget("sni") or qget("peer")
+        fp = qget("fp") or qget("fingerprint")
+
         if security == "reality":
-            sni = qget("sni")
             if sni:
                 node["servername"] = sni
-            node["client-fingerprint"] = qget("fp", "chrome") or "chrome"
+            node["client-fingerprint"] = fp or "chrome"
             reality_opts: dict[str, Any] = {}
             pbk = qget("pbk")
             if pbk:
@@ -285,16 +336,14 @@ def parse_uri(uri: str, custom_name: str | None = None) -> dict[str, Any] | None
             reality_opts["support-x25519mlkem768"] = True
             node["reality-opts"] = reality_opts
         elif security == "tls":
-            sni = qget("sni")
             if sni:
                 node["servername"] = sni
-            fp = qget("fp")
             if fp:
                 node["client-fingerprint"] = fp
             alpn = qget("alpn")
             if alpn:
                 node["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
-            if qget("allowInsecure").lower() in ("1", "true", "yes"):
+            if (qget("allowInsecure") or qget("insecure")).strip().lower() in ("1", "true", "yes"):
                 node["skip-cert-verify"] = True
 
         if network == "ws":
@@ -303,16 +352,40 @@ def parse_uri(uri: str, custom_name: str | None = None) -> dict[str, Any] | None
             if ws_path:
                 ws_opts["path"] = ws_path
             ws_host = qget("host")
+            ws_headers: dict[str, str] = {}
+            if not ws_host:
+                obfs_param = qget("obfsParam").strip()
+                if obfs_param.startswith("{"):
+                    try:
+                        parsed_headers = json.loads(obfs_param)
+                        if isinstance(parsed_headers, dict):
+                            ws_headers = {str(k): str(v) for k, v in parsed_headers.items() if v is not None}
+                    except Exception:
+                        ws_host = obfs_param
+                elif obfs_param:
+                    ws_host = obfs_param
             if ws_host:
-                ws_opts["headers"] = {"Host": ws_host}
+                ws_headers["Host"] = ws_host
+            if ws_headers:
+                ws_opts["headers"] = ws_headers
             if ws_opts:
                 node["ws-opts"] = ws_opts
         elif network == "grpc":
-            svc = qget("serviceName")
+            svc = qget("serviceName") or qget("path")
             if svc:
                 node["grpc-opts"] = {"grpc-service-name": svc}
 
         return node
+
+    server = parsed.hostname or ""
+    if not server:
+        return None
+    try:
+        port = parsed.port or 443
+    except ValueError:
+        return None
+    raw_name = urllib.parse.unquote(parsed.fragment) if parsed.fragment else qget("remarks")
+    name = custom_name or raw_name or f"{server}:{port}"
 
     if scheme in ("hysteria2", "hy2"):
         if parsed.username is not None and parsed.password is not None:

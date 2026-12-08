@@ -1788,12 +1788,22 @@
       try { name = decodeURIComponent(s.slice(hash + 1)); } catch { name = s.slice(hash + 1); }
     }
     const qs = s.split("#")[0];
+    if (!name) {
+      const qIdx = qs.indexOf("?");
+      if (qIdx >= 0) {
+        try {
+          name = new URLSearchParams(qs.slice(qIdx + 1)).get("remarks") || "";
+        } catch {
+          name = "";
+        }
+      }
+    }
     return {
       scheme,
       known: URI_SCHEMES.includes(scheme),
       name,
-      reality: /[?&]security=reality/i.test(qs),
-      enc: /[?&]encryption=(?!none)/i.test(qs),
+      reality: /[?&](?:security=reality(?:&|$)|pbk=[^&]+)/i.test(qs),
+      enc: /[?&]encryption=(?!(?:none|auto)(?:&|$))[^&]+/i.test(qs),
       pin: /[?&]pinsha256=/i.test(qs),
     };
   }
@@ -1890,7 +1900,7 @@
           </div>
           <input type="hidden" id="n-src-type" value="uri" />
           <label class="field">
-            <span class="field-label">节点名称 <em>留空自动取链接 # 后缀</em></span>
+            <span class="field-label">节点名称 <em>留空自动取链接 # 后缀或 remarks</em></span>
             <input id="n-name" class="input" placeholder="如 US-GC-03" />
           </label>
           <div class="field" id="row-uri">
@@ -1961,7 +1971,7 @@
   function openBatchImportModal() {
     openModal({
       title: "批量导入代理链接",
-      subtitle: "每行一条，节点名自动取链接末尾 #名称",
+      subtitle: "每行一条，节点名自动取链接末尾 #名称 或 remarks",
       wide: true,
       bodyHtml: `
         <div class="form-stack">
