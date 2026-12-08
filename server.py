@@ -12,6 +12,8 @@ import secrets
 import shlex
 import socket
 import sys
+import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -51,6 +53,14 @@ from realm import (
     sync_managed_endpoints,
 )
 from storage import ConfigStore, TrafficDB
+from updater import (
+    DEFAULT_GITHUB_REPO,
+    apply_github_update,
+    check_github_update,
+    get_current_version,
+    normalize_proxy,
+    normalize_repo,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("MOSUB_CONFIG", str(BASE_DIR / "config.json")))
@@ -61,6 +71,21 @@ AGENT_SCRIPT_PATH = BASE_DIR / "agent" / "mo_traffic_agent.py"
 config_store = ConfigStore(CONFIG_PATH)
 traffic_db = TrafficDB(DATA_DIR / "traffic.db")
 rate_limiter = LoginRateLimiter()
+_httpd_instance: ThreadingHTTPServer | None = None
+_restart_requested = threading.Event()
+
+
+def _schedule_panel_restart(delay: float = 1.2) -> None:
+    def _worker() -> None:
+        time.sleep(delay)
+        _restart_requested.set()
+        if _httpd_instance is not None:
+            try:
+                _httpd_instance.shutdown()
+            except Exception:
+                pass
+
+    threading.Thread(target=_worker, name="panel-restart", daemon=True).start()
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -591,7 +616,7 @@ class MoSubHandler(BaseHTTPRequestHandler):
         # 1. Health check (public)
         if path == "/health":
             nodes = collect_nodes(cfg)
-            self._send_json(200, {"status": "ok", "nodes": len(nodes)})
+            self._send_json(200, {"status": "ok", "nodes": len(nodes), "version": get_current_version(BASE_DIR)})
             return
 
         # 2. Subscription endpoints (backward compatible)
@@ -782,8 +807,18 @@ class MoSubHandler(BaseHTTPRequestHandler):
                             "agent_token": (cfg.get("auth") or {}).get("agent_token", ""),
                             "sub_url": f"{base}/sub?token={tok}" if tok else f"{base}/sub",
                             "sub_path_url": f"{base}/sub/{tok}" if tok else f"{base}/sub",
+                            "version": get_current_version(BASE_DIR),
+                            "github_repo": normalize_repo(cfg.get("github_repo") or DEFAULT_GITHUB_REPO),
+                            "github_proxy": normalize_proxy(cfg.get("github_proxy") or ""),
                         },
                     )
+                    return
+
+                if path == "/api/system/update/check":
+                    repo = qs.get("repo", [cfg.get("github_repo", DEFAULT_GITHUB_REPO)])[0]
+                    proxy = qs.get("proxy", [cfg.get("github_proxy", "")])[0]
+                    info = check_github_update(BASE_DIR, repo=repo, proxy=proxy)
+                    self._send_json(200, info)
                     return
 
                 self._send_json(404, {"error": "API endpoint not found"})
@@ -1133,6 +1168,24 @@ class MoSubHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True})
                 return
 
+            if path == "/api/system/update/apply":
+                repo = body.get("github_repo") or cfg.get("github_repo") or DEFAULT_GITHUB_REPO
+                proxy = body.get("github_proxy") if "github_proxy" in body else cfg.get("github_proxy", "")
+                target_tag = str(body.get("tag", "")).strip() or None
+                force = bool(body.get("force", False))
+                res = apply_github_update(
+                    BASE_DIR,
+                    DATA_DIR,
+                    repo=repo,
+                    proxy=proxy,
+                    tag=target_tag,
+                    force=force,
+                )
+                if res.get("restarting"):
+                    _schedule_panel_restart(delay=1.2)
+                self._send_json(200, res)
+                return
+
             self._send_json(404, {"error": "API endpoint not found"})
         except Exception as e:
             self._send_json(500, {"error": str(e)})
@@ -1205,6 +1258,10 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     cfg["public_base_url"] = str(body["public_base_url"]).strip().rstrip("/")
                 if "sub_traffic_scope" in body:
                     cfg["sub_traffic_scope"] = str(body["sub_traffic_scope"]).strip() or "landing"
+                if "github_repo" in body:
+                    cfg["github_repo"] = normalize_repo(body["github_repo"])
+                if "github_proxy" in body:
+                    cfg["github_proxy"] = normalize_proxy(body["github_proxy"])
                 if body.get("regenerate_token"):
                     cfg["token"] = secrets.token_hex(12)
                 elif "token" in body:
@@ -1359,6 +1416,7 @@ class MoSubHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    global _httpd_instance
     default_pw = os.environ.get("MOSUB_INIT_PASSWORD") or None
     cfg, gen_pw = config_store.ensure_migrated(default_password=default_pw)
     if gen_pw:
@@ -1366,8 +1424,17 @@ def main() -> None:
     host = cfg.get("host", "0.0.0.0")
     port = int(cfg.get("port", 18900))
     httpd = ThreadingHTTPServer((host, port), MoSubHandler)
-    print(f"MoSubPanel listening on {host}:{port}", flush=True)
-    httpd.serve_forever()
+    _httpd_instance = httpd
+    print(f"MoSubPanel {get_current_version(BASE_DIR)} listening on {host}:{port}", flush=True)
+    try:
+        httpd.serve_forever()
+    finally:
+        httpd.server_close()
+    if _restart_requested.is_set():
+        print("[UPDATE] Restarting MoSubPanel process...", flush=True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
 if __name__ == "__main__":

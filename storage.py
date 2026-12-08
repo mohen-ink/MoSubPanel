@@ -89,6 +89,14 @@ class ConfigStore:
             cfg["public_base_url"] = ""
             changed = True
 
+        if "github_repo" not in cfg:
+            cfg["github_repo"] = "mohen-ink/MoSubPanel"
+            changed = True
+
+        if "github_proxy" not in cfg:
+            cfg["github_proxy"] = ""
+            changed = True
+
         auth_cfg = cfg.setdefault("auth", {})
         if not auth_cfg.get("session_secret"):
             auth_cfg["session_secret"] = generate_secret(32)

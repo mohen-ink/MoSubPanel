@@ -5,7 +5,7 @@
 ## 核心特性
 
 - **订阅管理（100% 兼容 Clash Meta / Mihomo）**
-  - 支持 `vless://`（含 REALITY、`support-x25519mlkem768`、VLESS Encryption `mlkem768x25519plus`）、`hysteria2://` / `hy2://`（含 `pinSHA256`、`alpn`、`sni`）、`trojan://`、`vmess://`、`ss://` 单条/批量一键导入。
+  - 支持 `vless://`（含 REALITY、`support-x25519mlkem768`、VLESS Encryption `mlkem768x25519plus` 及 Shadowrocket Base64 格式）、`hysteria2://` / `hy2://`（含 `pinSHA256`、`alpn`、`sni`）、`trojan://`、`vmess://`、`ss://` 单条/批量一键导入。
   - 同时兼容本地 Xray JSON 配置文件来源。
   - 支持节点启用/禁用、编辑、重命名、拖拽/上下排序、删除，以及 Clash YAML 实时预览与订阅二维码。
   - 完整保留 `/sub?token=...`、`/sub/<token>` 与 `/health` 接口。
@@ -18,15 +18,24 @@
   - 面板端使用 SQLite 持久化增量统计，支持今日 / 当前账单周期 / 累计流量、月额度进度条（可选按出站 `TX` 或双向 `Total` 计费，适合 GCP/Azure/国内中转机）、近 14/30 天趋势图。
   - 支持从面板一键生成安装命令，并自动热同步每台机器的监控端口列表，无需手动重启 Agent。
 
+- **GitHub 在线更新与自动发版**
+  - 面板「系统设置」页支持检查 `mohen-ink/MoSubPanel` GitHub Releases 最新版本、查看更新日志并一键下载（支持可选加速前缀与 SHA-256 校验）、自动备份回滚与平滑重启，升级过程严格保留 `config.json`、`data/` 与 `logs/`。
+  - 内置 `.github/workflows/release.yml`，推送 `vx.y.z` 标签时自动校验版本号、从 `CHANGELOG.md` 提取更新说明并打包发布 GitHub Release（默认每次修订递增 `z+1`）。
+
 ## 目录结构
 
 ```text
 MoSubPanel/
+├── .github/workflows/
+│   └── release.yml            # 推送 vx.y.z 标签自动读取 CHANGELOG 发布 Release
+├── VERSION                    # 当前面板版本号（vx.y.z）
+├── CHANGELOG.md               # 版本更新日志
 ├── server.py                  # HTTP 服务、静态面板托管与 REST API
 ├── auth.py                    # PBKDF2-SHA256 密码哈希 + HMAC Cookie 会话 + 防爆破限速
 ├── parser.py                  # URI / Xray 配置解析与 Clash YAML 生成
 ├── realm.py                   # Realm 2.x TOML 读写、备份与 systemd 联动
 ├── storage.py                 # 原子配置存储与 SQLite 流量统计仓库
+├── updater.py                 # GitHub Releases 检查、校验与安全热更新
 ├── agent/
 │   └── mo_traffic_agent.py    # 统一轻量流量上报 Agent
 ├── static/

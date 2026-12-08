@@ -23,6 +23,7 @@
     logsWrap: false,
     loading: 0,
     lastSync: 0,
+    updateInfo: null,
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -80,6 +81,8 @@
     database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
     inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
     folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+    external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/>',
   };
 
   function icon(name, cls = "") {
@@ -2426,7 +2429,152 @@
       }
     }
     $("#set-agent-token").value = s.agent_token || "";
+    const verEl = $("#set-current-version");
+    if (verEl) verEl.textContent = s.version || "v0.0.0";
+    const repoEl = $("#set-github-repo");
+    const proxyEl = $("#set-github-proxy");
+    if (repoEl && document.activeElement !== repoEl) {
+      repoEl.value = s.github_repo || "mohen-ink/MoSubPanel";
+    }
+    if (proxyEl && document.activeElement !== proxyEl) {
+      proxyEl.value = s.github_proxy || "";
+    }
+    renderUpdateInfo();
   }
+
+  function renderUpdateInfo() {
+    const info = state.updateInfo;
+    const badgeEl = $("#update-version-badge");
+    const box = $("#update-result");
+    if (!badgeEl || !box) return;
+    if (!info) {
+      badgeEl.innerHTML = "";
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    if (info.has_update) {
+      badgeEl.innerHTML = `<span class="badge badge-amber">发现新版本 ${esc(info.latest_version)}</span>`;
+    } else {
+      badgeEl.innerHTML = `<span class="badge badge-green">已是最新</span>`;
+    }
+
+    const pubTime = info.published_at ? info.published_at.replace("T", " ").replace("Z", " UTC") : "";
+    const notesText = info.changelog || "（该 Release 未附带更新说明）";
+    const sizeText = info.asset_size ? fmtBytes(info.asset_size) : "";
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <div class="update-result-head">
+        <div class="update-result-meta">
+          <b class="mono" style="color:var(--text)">${esc(info.release_name || info.latest_version)}</b>
+          ${pubTime ? `<span>${esc(pubTime)}</span>` : ""}
+          ${sizeText ? `<span>· ${esc(sizeText)}</span>` : ""}
+          ${info.has_checksum ? `<span class="badge badge-cyan">SHA256 校验</span>` : ""}
+        </div>
+        ${info.release_url ? `<a class="update-link" href="${esc(info.release_url)}" target="_blank" rel="noopener noreferrer">${icon("external")}<span>GitHub Release</span></a>` : ""}
+      </div>
+      <pre class="update-notes">${esc(notesText)}</pre>
+      <div class="update-actions">
+        ${info.has_update
+          ? `<button type="button" class="btn btn-primary btn-sm" id="btn-apply-update">${icon("download")}<span>一键更新到 ${esc(info.latest_version)}</span></button>`
+          : `<button type="button" class="btn btn-soft btn-sm" id="btn-apply-update" data-force="1">${icon("download")}<span>重新安装 ${esc(info.latest_version)}</span></button>`}
+      </div>`;
+
+    const applyBtn = $("#btn-apply-update", box);
+    if (applyBtn) {
+      applyBtn.addEventListener("click", () => handleApplyUpdate(applyBtn, info, applyBtn.dataset.force === "1"));
+    }
+  }
+
+  async function waitForPanelRestart(targetVersion) {
+    toast("面板正在平滑重启，等待恢复连接…", "info");
+    const deadline = Date.now() + 35000;
+    await new Promise((r) => setTimeout(r, 1800));
+    while (Date.now() < deadline) {
+      try {
+        const resp = await fetch("/health?_=" + Date.now(), { cache: "no-store" });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          if (!targetVersion || data.version === targetVersion || Date.now() > deadline - 20000) {
+            toast(`已重启上线（${data.version || targetVersion || "新版本"}），正在刷新页面…`, "success");
+            setTimeout(() => window.location.reload(), 600);
+            return;
+          }
+        }
+      } catch {
+        // Still restarting
+      }
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    toast("重启耗时较长，请手动刷新页面检查状态", "warn");
+  }
+
+  async function handleApplyUpdate(btn, info, force) {
+    const ok = await confirmDialog({
+      title: force ? `重新安装 ${info.latest_version}` : `更新到 ${info.latest_version}`,
+      message: `将从 ${info.repo} 下载 ${info.asset_name} 并覆盖程序文件（自动备份旧版，保留 config.json、流量数据库与日志），完成后面板自动平滑重启。`,
+      okText: force ? "确认重装" : "立即更新",
+      tone: "primary",
+    });
+    if (!ok) return;
+    await withBusy(btn, async () => {
+      try {
+        const res = await api("/api/system/update/apply", {
+          method: "POST",
+          body: JSON.stringify({
+            github_repo: $("#set-github-repo").value.trim(),
+            github_proxy: $("#set-github-proxy").value.trim(),
+            tag: info.latest_version,
+            force: !!force,
+          }),
+        });
+        if (res.restarting) {
+          toast(res.message || `已更新至 ${res.target_version}`, "success");
+          await waitForPanelRestart(res.target_version);
+        } else {
+          toast(res.message || "当前已是最新版本", "info");
+        }
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+
+  $("#btn-save-update-cfg").addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          github_repo: $("#set-github-repo").value.trim(),
+          github_proxy: $("#set-github-proxy").value.trim(),
+        }),
+      });
+      toast("更新源配置已保存", "success");
+      await loadSettings();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }));
+
+  $("#btn-check-update").addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
+    try {
+      const repo = $("#set-github-repo").value.trim();
+      const proxy = $("#set-github-proxy").value.trim();
+      const qs = new URLSearchParams();
+      if (repo) qs.set("repo", repo);
+      if (proxy) qs.set("proxy", proxy);
+      const info = await api(`/api/system/update/check?${qs.toString()}`);
+      state.updateInfo = info;
+      renderUpdateInfo();
+      if (info.has_update) {
+        toast(`发现新版本 ${info.latest_version}（当前 ${info.current_version}）`, "success");
+      } else {
+        toast(`当前已是最新版本 ${info.current_version}`, "info");
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }));
 
   $("#settings-form").addEventListener("submit", (e) => {
     e.preventDefault();
