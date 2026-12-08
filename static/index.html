@@ -340,25 +340,19 @@
                 <div class="card-head">
                   <div class="card-titles">
                     <h3>版本与在线更新</h3>
-                    <span class="muted">当前版本 <b class="mono" id="set-current-version" style="color:var(--text)">—</b></span>
+                    <span class="muted">当前版本 <b class="mono" id="set-current-version" style="color:var(--text)">—</b> · <a class="update-link" id="set-github-repo-link" href="https://github.com/mohen-ink/MoSubPanel" target="_blank" rel="noopener noreferrer">mohen-ink/MoSubPanel</a></span>
                   </div>
                   <div class="card-tools">
                     <span id="update-version-badge"></span>
                   </div>
                 </div>
                 <div class="form-stack">
-                  <div class="form-grid">
-                    <label class="field">
-                      <span class="field-label">GitHub 仓库 <em>owner/repo</em></span>
-                      <input id="set-github-repo" class="input mono" placeholder="mohen-ink/MoSubPanel" />
-                    </label>
-                    <label class="field">
-                      <span class="field-label">下载加速前缀 <em>可选</em></span>
-                      <input id="set-github-proxy" class="input mono" placeholder="如 https://ghfast.top" />
-                    </label>
-                  </div>
+                  <label class="field">
+                    <span class="field-label">下载加速源 <em>可选，留空直连 GitHub</em></span>
+                    <input id="set-github-proxy" class="input mono" placeholder="如 https://ghfast.top" />
+                  </label>
                   <div class="update-actions">
-                    <button type="button" class="btn btn-soft btn-sm" id="btn-save-update-cfg"><i data-icon="check"></i>保存更新源</button>
+                    <button type="button" class="btn btn-soft btn-sm" id="btn-save-update-cfg"><i data-icon="check"></i>保存加速源</button>
                     <button type="button" class="btn btn-primary btn-sm" id="btn-check-update"><i data-icon="refresh"></i>检查更新</button>
                   </div>
                   <div id="update-result" class="update-result hidden"></div>

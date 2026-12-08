@@ -2431,11 +2431,12 @@
     $("#set-agent-token").value = s.agent_token || "";
     const verEl = $("#set-current-version");
     if (verEl) verEl.textContent = s.version || "v0.0.0";
-    const repoEl = $("#set-github-repo");
-    const proxyEl = $("#set-github-proxy");
-    if (repoEl && document.activeElement !== repoEl) {
-      repoEl.value = s.github_repo || "mohen-ink/MoSubPanel";
+    const repoLink = $("#set-github-repo-link");
+    if (repoLink && s.github_repo) {
+      repoLink.textContent = s.github_repo;
+      repoLink.href = `https://github.com/${s.github_repo}`;
     }
+    const proxyEl = $("#set-github-proxy");
     if (proxyEl && document.activeElement !== proxyEl) {
       proxyEl.value = s.github_proxy || "";
     }
@@ -2522,7 +2523,6 @@
         const res = await api("/api/system/update/apply", {
           method: "POST",
           body: JSON.stringify({
-            github_repo: $("#set-github-repo").value.trim(),
             github_proxy: $("#set-github-proxy").value.trim(),
             tag: info.latest_version,
             force: !!force,
@@ -2545,11 +2545,10 @@
       await api("/api/settings", {
         method: "PUT",
         body: JSON.stringify({
-          github_repo: $("#set-github-repo").value.trim(),
           github_proxy: $("#set-github-proxy").value.trim(),
         }),
       });
-      toast("更新源配置已保存", "success");
+      toast("下载加速源已保存", "success");
       await loadSettings();
     } catch (err) {
       toast(err.message, "error");
@@ -2558,12 +2557,11 @@
 
   $("#btn-check-update").addEventListener("click", (e) => withBusy(e.currentTarget, async () => {
     try {
-      const repo = $("#set-github-repo").value.trim();
       const proxy = $("#set-github-proxy").value.trim();
       const qs = new URLSearchParams();
-      if (repo) qs.set("repo", repo);
       if (proxy) qs.set("proxy", proxy);
-      const info = await api(`/api/system/update/check?${qs.toString()}`);
+      const qstr = qs.toString();
+      const info = await api(`/api/system/update/check${qstr ? "?" + qstr : ""}`);
       state.updateInfo = info;
       renderUpdateInfo();
       if (info.has_update) {

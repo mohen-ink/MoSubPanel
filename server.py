@@ -54,12 +54,11 @@ from realm import (
 )
 from storage import ConfigStore, TrafficDB
 from updater import (
-    DEFAULT_GITHUB_REPO,
+    GITHUB_REPO,
     apply_github_update,
     check_github_update,
     get_current_version,
     normalize_proxy,
-    normalize_repo,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -808,16 +807,15 @@ class MoSubHandler(BaseHTTPRequestHandler):
                             "sub_url": f"{base}/sub?token={tok}" if tok else f"{base}/sub",
                             "sub_path_url": f"{base}/sub/{tok}" if tok else f"{base}/sub",
                             "version": get_current_version(BASE_DIR),
-                            "github_repo": normalize_repo(cfg.get("github_repo") or DEFAULT_GITHUB_REPO),
+                            "github_repo": GITHUB_REPO,
                             "github_proxy": normalize_proxy(cfg.get("github_proxy") or ""),
                         },
                     )
                     return
 
                 if path == "/api/system/update/check":
-                    repo = qs.get("repo", [cfg.get("github_repo", DEFAULT_GITHUB_REPO)])[0]
                     proxy = qs.get("proxy", [cfg.get("github_proxy", "")])[0]
-                    info = check_github_update(BASE_DIR, repo=repo, proxy=proxy)
+                    info = check_github_update(BASE_DIR, proxy=proxy)
                     self._send_json(200, info)
                     return
 
@@ -1169,14 +1167,12 @@ class MoSubHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/system/update/apply":
-                repo = body.get("github_repo") or cfg.get("github_repo") or DEFAULT_GITHUB_REPO
                 proxy = body.get("github_proxy") if "github_proxy" in body else cfg.get("github_proxy", "")
                 target_tag = str(body.get("tag", "")).strip() or None
                 force = bool(body.get("force", False))
                 res = apply_github_update(
                     BASE_DIR,
                     DATA_DIR,
-                    repo=repo,
                     proxy=proxy,
                     tag=target_tag,
                     force=force,
@@ -1258,8 +1254,6 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     cfg["public_base_url"] = str(body["public_base_url"]).strip().rstrip("/")
                 if "sub_traffic_scope" in body:
                     cfg["sub_traffic_scope"] = str(body["sub_traffic_scope"]).strip() or "landing"
-                if "github_repo" in body:
-                    cfg["github_repo"] = normalize_repo(body["github_repo"])
                 if "github_proxy" in body:
                     cfg["github_proxy"] = normalize_proxy(body["github_proxy"])
                 if body.get("regenerate_token"):

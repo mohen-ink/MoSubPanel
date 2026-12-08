@@ -17,9 +17,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-DEFAULT_GITHUB_REPO = "mohen-ink/MoSubPanel"
+GITHUB_REPO = "mohen-ink/MoSubPanel"
 VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
-REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 # Runtime files/directories that must NEVER be overwritten or removed during an update.
 PROTECTED_TOP_LEVEL = frozenset(
@@ -64,20 +63,6 @@ def is_newer_version(latest: str, current: str) -> bool:
     if lv is not None and cv is not None:
         return lv > cv
     return latest_s.lstrip("v") != current_s.lstrip("v")
-
-
-def normalize_repo(repo: str | None) -> str:
-    s = str(repo or "").strip()
-    if s.startswith("https://github.com/"):
-        s = s[len("https://github.com/"):]
-    elif s.startswith("http://github.com/"):
-        s = s[len("http://github.com/"):]
-    s = s.strip("/")
-    if s.endswith(".git"):
-        s = s[:-4]
-    if REPO_RE.match(s):
-        return s
-    return DEFAULT_GITHUB_REPO
 
 
 def normalize_proxy(proxy: str | None) -> str:
@@ -182,24 +167,22 @@ def _select_release_assets(release: dict[str, Any], repo: str, tag: str) -> dict
 
 def check_github_update(
     base_dir: Path,
-    repo: str | None = None,
     proxy: str | None = None,
 ) -> dict[str, Any]:
-    clean_repo = normalize_repo(repo)
     clean_proxy = normalize_proxy(proxy)
     current = get_current_version(base_dir)
-    release = _fetch_release_json(clean_repo, proxy=clean_proxy, current_ver=current)
+    release = _fetch_release_json(GITHUB_REPO, proxy=clean_proxy, current_ver=current)
     tag = str(release.get("tag_name", "")).strip()
-    asset_info = _select_release_assets(release, clean_repo, tag)
+    asset_info = _select_release_assets(release, GITHUB_REPO, tag)
 
     return {
         "ok": True,
-        "repo": clean_repo,
+        "repo": GITHUB_REPO,
         "current_version": current,
         "latest_version": tag,
         "has_update": is_newer_version(tag, current),
         "release_name": str(release.get("name") or f"MoSubPanel {tag}"),
-        "release_url": str(release.get("html_url") or f"https://github.com/{clean_repo}/releases/tag/{tag}"),
+        "release_url": str(release.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases/tag/{tag}"),
         "published_at": str(release.get("published_at") or ""),
         "changelog": str(release.get("body") or "").strip(),
         "asset_name": asset_info["asset_name"],
@@ -290,7 +273,6 @@ def _atomic_copy_file(src: Path, dst: Path) -> None:
 def apply_github_update(
     base_dir: Path,
     data_dir: Path,
-    repo: str | None = None,
     proxy: str | None = None,
     tag: str | None = None,
     force: bool = False,
@@ -299,10 +281,9 @@ def apply_github_update(
         raise RuntimeError("已有更新任务正在执行，请稍候")
 
     try:
-        clean_repo = normalize_repo(repo)
         clean_proxy = normalize_proxy(proxy)
         current = get_current_version(base_dir)
-        release = _fetch_release_json(clean_repo, proxy=clean_proxy, tag=tag, current_ver=current)
+        release = _fetch_release_json(GITHUB_REPO, proxy=clean_proxy, tag=tag, current_ver=current)
         target_tag = str(release.get("tag_name", "")).strip()
         if not target_tag:
             raise RuntimeError("Release 缺少有效版本号")
@@ -319,7 +300,7 @@ def apply_github_update(
                 "message": f"当前已是最新版本 {current}",
             }
 
-        asset = _select_release_assets(release, clean_repo, target_tag)
+        asset = _select_release_assets(release, GITHUB_REPO, target_tag)
         download_url = _apply_proxy(asset["download_url"], clean_proxy)
         checksum_url = _apply_proxy(asset["checksum_url"], clean_proxy) if asset["checksum_url"] else ""
 

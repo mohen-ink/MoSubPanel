@@ -10,7 +10,6 @@
   "realm_config_path": "/etc/realm/config.toml",
   "realm_service_name": "realm.service",
   "public_base_url": "https://sub.example.com",
-  "github_repo": "mohen-ink/MoSubPanel",
   "github_proxy": "",
   "auth": {
     "password_hash": "",
