@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -72,6 +73,16 @@ traffic_db = TrafficDB(DATA_DIR / "traffic.db")
 rate_limiter = LoginRateLimiter()
 _httpd_instance: ThreadingHTTPServer | None = None
 _restart_requested = threading.Event()
+
+
+def _static_asset_tag(filename: str) -> str:
+    p = STATIC_DIR / filename
+    try:
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()[:8]
+    except OSError:
+        digest = "0"
+    ver = get_current_version(BASE_DIR).lstrip("v")
+    return f"{ver}-{digest}"
 
 
 def _schedule_panel_restart(delay: float = 1.2) -> None:
@@ -1349,7 +1360,13 @@ class MoSubHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "file not found"})
             return
         mime = MIME_TYPES.get(target.suffix.lower(), "application/octet-stream")
-        cache = "no-cache" if target.suffix.lower() in (".html", ".js", ".css") else "public, max-age=86400"
+        if clean == "index.html":
+            html = target.read_text(encoding="utf-8")
+            html = html.replace('href="/static/app.css"', f'href="/static/app.css?v={_static_asset_tag("app.css")}"')
+            html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={_static_asset_tag("app.js")}"')
+            self._send_bytes(200, html.encode("utf-8"), mime, {"Cache-Control": "no-store, no-cache, must-revalidate"})
+            return
+        cache = "no-cache, must-revalidate" if target.suffix.lower() in (".html", ".js", ".css") else "public, max-age=86400"
         self._send_bytes(200, target.read_bytes(), mime, {"Cache-Control": cache})
 
     def _handle_subscription(self, cfg: dict[str, Any], qs: dict[str, list[str]]) -> None:
