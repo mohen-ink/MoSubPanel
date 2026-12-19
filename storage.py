@@ -28,6 +28,56 @@ def today_str() -> str:
     return datetime.now(TZ_SHANGHAI).strftime("%Y-%m-%d")
 
 
+def _parse_iso_day(val: str | None) -> date | None:
+    if not val:
+        return None
+    try:
+        return datetime.strptime(val.strip()[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _expand_port_configs(ports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand configured ports (splitting proto=='both' into tcp+udp) with normalized metadata."""
+    out: list[dict[str, Any]] = []
+    for pcfg in ports:
+        if "port" not in pcfg or not pcfg.get("port"):
+            continue
+        proto = str(pcfg.get("proto", "tcp")).lower()
+        port = int(pcfg["port"])
+        label = str(pcfg.get("label", "")).strip()
+        kind = str(pcfg.get("kind", "proxy")).lower()
+        if kind not in ("proxy", "service"):
+            kind = "proxy"
+        source = str(pcfg.get("source", "manual")).lower()
+        if source not in ("realm", "manual"):
+            source = "manual"
+        if proto == "both":
+            out.append({
+                "proto": "tcp",
+                "port": port,
+                "label": f"{label} (TCP)" if label else f"TCP/{port}",
+                "kind": kind,
+                "source": source,
+            })
+            out.append({
+                "proto": "udp",
+                "port": port,
+                "label": f"{label} (UDP)" if label else f"UDP/{port}",
+                "kind": kind,
+                "source": source,
+            })
+        elif proto in ("tcp", "udp"):
+            out.append({
+                "proto": proto,
+                "port": port,
+                "label": label or f"{proto.upper()}/{port}",
+                "kind": kind,
+                "source": source,
+            })
+    return out
+
+
 def billing_cycle_start(reset_day: int, ref_date: date | None = None) -> str:
     ref = ref_date or datetime.now(TZ_SHANGHAI).date()
     rd = max(1, min(28, int(reset_day or 1)))
@@ -309,6 +359,21 @@ class TrafficDB:
             if clear_daily:
                 conn.execute("DELETE FROM traffic_daily WHERE host_id = ?", (host_id,))
 
+    def delete_port_counter(self, host_id: str, metric_key: str) -> None:
+        """Delete a historical/retired port counter and its daily history for a host."""
+        metric_key = str(metric_key or "").strip()
+        if not metric_key.startswith("port:"):
+            raise ValueError("Only port metric_key can be deleted")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM counters WHERE host_id = ? AND metric_key = ?",
+                (host_id, metric_key),
+            )
+            conn.execute(
+                "DELETE FROM traffic_daily WHERE host_id = ? AND metric_key = ?",
+                (host_id, metric_key),
+            )
+
     def ingest_report(self, payload: dict[str, Any], remote_ip: str = "") -> dict[str, Any]:
         host_id = str(payload.get("host_id", "")).strip()
         if not host_id:
@@ -320,9 +385,15 @@ class TrafficDB:
         nic_name = str(nic_data.get("name", ""))
         sys_data = payload.get("system") or {}
         ports_data = payload.get("ports") or []
+        new_uptime = int(sys_data.get("uptime_sec", 0) or 0)
 
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM hosts WHERE host_id = ?", (host_id,)).fetchone()
+            prev_uptime = int(row["uptime_sec"]) if row is not None else 0
+            prev_nic = str(row["nic"] or "") if row is not None else ""
+            rebooted = (new_uptime > 0 and prev_uptime > 0 and new_uptime < prev_uptime)
+            nic_switched = bool(nic_name and prev_nic and nic_name != prev_nic)
+
             if row is None:
                 # Auto-register newly reporting agent
                 default_ports = [
@@ -351,7 +422,7 @@ class TrafficDB:
                         float(sys_data.get("cpu_percent", 0)),
                         float(sys_data.get("mem_percent", 0)),
                         str(sys_data.get("load_avg", "")),
-                        int(sys_data.get("uptime_sec", 0)),
+                        new_uptime,
                         str(payload.get("agent_version", "")),
                     ),
                 )
@@ -379,13 +450,20 @@ class TrafficDB:
                         float(sys_data.get("cpu_percent", 0)),
                         float(sys_data.get("mem_percent", 0)),
                         str(sys_data.get("load_avg", "")),
-                        int(sys_data.get("uptime_sec", 0)),
+                        new_uptime,
                         str(payload.get("agent_version", "")),
                         host_id,
                     ),
                 )
 
-            def _apply_counter(metric_key: str, label: str, raw_rx: int, raw_tx: int, baseline_on_new: bool):
+            def _apply_counter(
+                metric_key: str,
+                label: str,
+                raw_rx: int,
+                raw_tx: int,
+                baseline_on_new: bool,
+                is_nic: bool = False,
+            ):
                 raw_rx = max(0, int(raw_rx))
                 raw_tx = max(0, int(raw_tx))
                 c_row = conn.execute(
@@ -404,8 +482,25 @@ class TrafficDB:
                     )
                 else:
                     prev_rx, prev_tx = int(c_row["last_raw_rx"]), int(c_row["last_raw_tx"])
-                    delta_rx = (raw_rx - prev_rx) if raw_rx >= prev_rx else raw_rx
-                    delta_tx = (raw_tx - prev_tx) if raw_tx >= prev_tx else raw_tx
+                    if is_nic:
+                        # Guard against transient 0 readings or NIC switch dumping cumulative boot counters
+                        if nic_switched:
+                            delta_rx = 0
+                            delta_tx = 0
+                        elif raw_rx == 0 and raw_tx == 0 and (prev_rx > 0 or prev_tx > 0) and not rebooted:
+                            return
+                        else:
+                            if raw_rx >= prev_rx:
+                                delta_rx = raw_rx - prev_rx
+                            else:
+                                delta_rx = raw_rx if (rebooted or prev_uptime == 0) else 0
+                            if raw_tx >= prev_tx:
+                                delta_tx = raw_tx - prev_tx
+                            else:
+                                delta_tx = raw_tx if (rebooted or prev_uptime == 0) else 0
+                    else:
+                        delta_rx = (raw_rx - prev_rx) if raw_rx >= prev_rx else raw_rx
+                        delta_tx = (raw_tx - prev_tx) if raw_tx >= prev_tx else raw_tx
                     conn.execute(
                         """
                         UPDATE counters
@@ -438,14 +533,15 @@ class TrafficDB:
                     int(nic_data.get("rx_bytes", 0)),
                     int(nic_data.get("tx_bytes", 0)),
                     baseline_on_new=True,
+                    is_nic=True,
                 )
 
             # 2. Port counters
             configured_ports = json.loads(row["ports_json"] or "[]")
+            expanded_cfg = _expand_port_configs(configured_ports)
             label_map = {
-                f"port:{str(p.get('proto', 'tcp')).lower()}:{int(p['port'])}": str(p.get("label", ""))
-                for p in configured_ports
-                if "port" in p
+                f"port:{p['proto']}:{p['port']}": p["label"]
+                for p in expanded_cfg
             }
             for p in ports_data:
                 if "port" not in p:
@@ -460,6 +556,7 @@ class TrafficDB:
                     int(p.get("rx_bytes", 0)),
                     int(p.get("tx_bytes", 0)),
                     baseline_on_new=False,
+                    is_nic=False,
                 )
 
             return {
@@ -469,18 +566,52 @@ class TrafficDB:
                 "nic": row["nic"],
             }
 
-    def get_dashboard(self, days: int = 14) -> dict[str, Any]:
-        days = max(1, min(90, int(days)))
+    def get_dashboard(
+        self,
+        days: int = 14,
+        start_day: str | None = None,
+        end_day: str | None = None,
+        latest_agent_version: str = "",
+    ) -> dict[str, Any]:
         now = int(time.time())
-        today = today_str()
-        since_day = (datetime.now(TZ_SHANGHAI).date() - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+        today_dt = datetime.now(TZ_SHANGHAI).date()
+        today = today_dt.strftime("%Y-%m-%d")
 
         with self._lock, self._connect() as conn:
+            bounds_row = conn.execute(
+                "SELECT MIN(day) AS min_day, MAX(day) AS max_day FROM traffic_daily"
+            ).fetchone()
+            earliest_str = (bounds_row["min_day"] if bounds_row and bounds_row["min_day"] else today)
+            latest_str = (bounds_row["max_day"] if bounds_row and bounds_row["max_day"] else today)
+            earliest_dt = _parse_iso_day(earliest_str) or today_dt
+
+            p_start = _parse_iso_day(start_day)
+            p_end = _parse_iso_day(end_day)
+            if p_start or p_end:
+                end_dt = p_end or today_dt
+                start_dt = p_start or min(end_dt, earliest_dt)
+                if start_dt > end_dt:
+                    start_dt, end_dt = end_dt, start_dt
+            elif int(days) <= 0:
+                start_dt = min(earliest_dt, today_dt)
+                end_dt = today_dt
+            else:
+                span = max(1, min(3650, int(days)))
+                end_dt = today_dt
+                start_dt = today_dt - timedelta(days=span - 1)
+
+            if (end_dt - start_dt).days > 3650:
+                start_dt = end_dt - timedelta(days=3650)
+
+            range_start_str = start_dt.strftime("%Y-%m-%d")
+            range_end_str = end_dt.strftime("%Y-%m-%d")
+            range_days = (end_dt - start_dt).days + 1
+
             host_rows = conn.execute("SELECT * FROM hosts ORDER BY role DESC, host_id ASC").fetchall()
             counter_rows = conn.execute("SELECT * FROM counters").fetchall()
             daily_rows = conn.execute(
-                "SELECT day, host_id, metric_key, rx_bytes, tx_bytes FROM traffic_daily WHERE day >= ? ORDER BY day ASC",
-                (since_day,),
+                "SELECT day, host_id, metric_key, rx_bytes, tx_bytes FROM traffic_daily WHERE day >= ? AND day <= ? ORDER BY day ASC",
+                (range_start_str, range_end_str),
             ).fetchall()
 
             # Group counters by host_id
@@ -581,10 +712,12 @@ class TrafficDB:
                 # Port breakdown
                 port_stats: list[dict[str, Any]] = []
                 seen_mkeys: set[str] = set()
-                for pcfg in h["ports"]:
-                    proto = str(pcfg.get("proto", "tcp")).lower()
-                    port = int(pcfg["port"])
+                for pcfg in _expand_port_configs(h["ports"]):
+                    proto = pcfg["proto"]
+                    port = pcfg["port"]
                     mk = f"port:{proto}:{port}"
+                    if mk in seen_mkeys:
+                        continue
                     seen_mkeys.add(mk)
                     pc = hc.get(mk, {})
                     pt = today_map.get(mk, (0, 0))
@@ -595,7 +728,10 @@ class TrafficDB:
                             "metric_key": mk,
                             "port": port,
                             "proto": proto,
-                            "label": pcfg.get("label") or pc.get("label") or f"{proto.upper()}/{port}",
+                            "label": pcfg["label"] or pc.get("label") or f"{proto.upper()}/{port}",
+                            "kind": pcfg["kind"],
+                            "source": pcfg["source"],
+                            "active": True,
                             "today_rx": pt[0],
                             "today_tx": pt[1],
                             "today_billed": _billed_bytes(pt[0], pt[1], qmode),
@@ -620,6 +756,9 @@ class TrafficDB:
                                 "port": int(parts[2]) if len(parts) == 3 else 0,
                                 "proto": parts[1] if len(parts) >= 2 else "tcp",
                                 "label": pc.get("label") or mk,
+                                "kind": "proxy",
+                                "source": "historical",
+                                "active": False,
                                 "today_rx": pt[0],
                                 "today_tx": pt[1],
                                 "today_billed": _billed_bytes(pt[0], pt[1], qmode),
@@ -632,13 +771,86 @@ class TrafficDB:
                             }
                         )
 
+                # Compute proxy vs local-service vs unproxied NIC accounting
+                proxy_t_rx = proxy_t_tx = proxy_c_rx = proxy_c_tx = 0
+                svc_t_rx = svc_t_tx = svc_c_rx = svc_c_tx = 0
+                has_service_ports = False
+                for ps in port_stats:
+                    if ps["kind"] == "service":
+                        has_service_ports = True
+                        svc_t_rx += ps["today_rx"]
+                        svc_t_tx += ps["today_tx"]
+                        svc_c_rx += ps["cycle_rx"]
+                        svc_c_tx += ps["cycle_tx"]
+                    else:
+                        proxy_t_rx += ps["today_rx"]
+                        proxy_t_tx += ps["today_tx"]
+                        proxy_c_rx += ps["cycle_rx"]
+                        proxy_c_tx += ps["cycle_tx"]
+
+                # Every proxy/relay port traverses eth0 twice (client<->server and server<->upstream):
+                # client RX enters eth0 RX and exits eth0 TX; client TX enters eth0 RX from upstream and exits eth0 TX.
+                proxy_t_sum = proxy_t_rx + proxy_t_tx
+                proxy_c_sum = proxy_c_rx + proxy_c_tx
+                proxy_t_nic_billed = _billed_bytes(proxy_t_sum, proxy_t_sum, qmode)
+                proxy_c_nic_billed = _billed_bytes(proxy_c_sum, proxy_c_sum, qmode)
+
+                mon_t_rx = proxy_t_sum + svc_t_rx
+                mon_t_tx = proxy_t_sum + svc_t_tx
+                mon_c_rx = proxy_c_sum + svc_c_rx
+                mon_c_tx = proxy_c_sum + svc_c_tx
+                mon_t_billed = _billed_bytes(mon_t_rx, mon_t_tx, qmode)
+                mon_c_billed = _billed_bytes(mon_c_rx, mon_c_tx, qmode)
+
+                unp_t_rx = max(0, nic_today[0] - mon_t_rx)
+                unp_t_tx = max(0, nic_today[1] - mon_t_tx)
+                unp_t_billed = max(0, today_billed - mon_t_billed)
+                unp_c_rx = max(0, nic_cycle[0] - mon_c_rx)
+                unp_c_tx = max(0, nic_cycle[1] - mon_c_tx)
+                unp_c_billed = max(0, cycle_billed - mon_c_billed)
+
+                nic_c_total = nic_cycle[0] + nic_cycle[1]
+                unp_c_total = unp_c_rx + unp_c_tx
+                billed_ratio = (unp_c_billed / cycle_billed) if cycle_billed > 0 else 0.0
+                total_ratio = (unp_c_total / nic_c_total) if nic_c_total > 0 else 0.0
+                gib = 1024 ** 3
+                unp_alert = bool(
+                    (unp_c_billed >= gib and billed_ratio >= 0.30)
+                    or (unp_c_total >= gib and total_ratio >= 0.30)
+                )
+
                 h["port_stats"] = port_stats
+                h["port_summary"] = {
+                    "has_service_ports": has_service_ports,
+                    "proxy_today_rx": proxy_t_rx,
+                    "proxy_today_tx": proxy_t_tx,
+                    "proxy_today_billed": _billed_bytes(proxy_t_rx, proxy_t_tx, qmode),
+                    "proxy_today_nic_billed": proxy_t_nic_billed,
+                    "proxy_cycle_rx": proxy_c_rx,
+                    "proxy_cycle_tx": proxy_c_tx,
+                    "proxy_cycle_billed": _billed_bytes(proxy_c_rx, proxy_c_tx, qmode),
+                    "proxy_cycle_nic_billed": proxy_c_nic_billed,
+                    "service_today_rx": svc_t_rx,
+                    "service_today_tx": svc_t_tx,
+                    "service_today_billed": _billed_bytes(svc_t_rx, svc_t_tx, qmode),
+                    "service_cycle_rx": svc_c_rx,
+                    "service_cycle_tx": svc_c_tx,
+                    "service_cycle_billed": _billed_bytes(svc_c_rx, svc_c_tx, qmode),
+                    "unproxied_today_rx": unp_t_rx,
+                    "unproxied_today_tx": unp_t_tx,
+                    "unproxied_today_billed": unp_t_billed,
+                    "unproxied_cycle_rx": unp_c_rx,
+                    "unproxied_cycle_tx": unp_c_tx,
+                    "unproxied_cycle_billed": unp_c_billed,
+                    "unproxied_cycle_ratio": round(max(billed_ratio, total_ratio) * 100, 1),
+                    "unproxied_alert": unp_alert,
+                }
                 hosts_out.append(h)
 
             # Build daily series (NIC per day across all hosts + per host)
             all_days = [
-                (datetime.now(TZ_SHANGHAI).date() - timedelta(days=i)).strftime("%Y-%m-%d")
-                for i in range(days - 1, -1, -1)
+                (start_dt + timedelta(days=i)).strftime("%Y-%m-%d")
+                for i in range(range_days)
             ]
             series_total: dict[str, dict[str, int]] = {d: {"rx": 0, "tx": 0, "billed": 0} for d in all_days}
             series_by_host: dict[str, dict[str, dict[str, int]]] = {}
@@ -659,6 +871,16 @@ class TrafficDB:
                     )[d] = {"rx": rx, "tx": tx, "billed": billed}
 
             return {
+                "latest_agent_version": latest_agent_version,
+                "date_bounds": {
+                    "earliest": earliest_str,
+                    "latest": latest_str,
+                },
+                "range": {
+                    "start": range_start_str,
+                    "end": range_end_str,
+                    "days": range_days,
+                },
                 "summary": {
                     "hosts_total": len(hosts_out),
                     "hosts_online": online_count,

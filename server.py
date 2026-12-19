@@ -75,6 +75,15 @@ _httpd_instance: ThreadingHTTPServer | None = None
 _restart_requested = threading.Event()
 
 
+def _get_latest_agent_version() -> str:
+    try:
+        text = AGENT_SCRIPT_PATH.read_text(encoding="utf-8")
+        m = re.search(r'^AGENT_VERSION\s*=\s*"([^"]+)"', text, re.MULTILINE)
+        return m.group(1).strip() if m else ""
+    except OSError:
+        return ""
+
+
 def _static_asset_tag(filename: str) -> str:
     p = STATIC_DIR / filename
     try:
@@ -141,8 +150,8 @@ def _used_relay_ports(cfg: dict[str, Any]) -> set[int]:
     return ports
 
 
-def _sync_relay_host_ports(cfg: dict[str, Any]) -> None:
-    """Keep local relay host's watched ports in TrafficDB synced with active Realm endpoints."""
+def _sync_relay_host_ports(cfg: dict[str, Any], dropped_ports: set[int] | None = None) -> None:
+    """Keep local relay host's Realm-managed ports in TrafficDB synced while preserving manual custom ports."""
     realm_cfg = load_realm_config(cfg.get("realm_config_path", "/etc/realm/config.toml"))
     global_net = realm_cfg.get("network") or {}
     name_by_port: dict[int, str] = {}
@@ -151,20 +160,45 @@ def _sync_relay_host_ports(cfg: dict[str, Any]) -> None:
         if relay.get("enabled") and relay.get("listen_port"):
             name_by_port[int(relay["listen_port"])] = relay.get("name") or f"YD-{entry.get('name', '')}"
 
-    ports: list[dict[str, Any]] = []
+    realm_ports: list[dict[str, Any]] = []
+    realm_port_nums: set[int] = set()
     for ep in realm_cfg.get("endpoints", []):
         p = parse_listen_port(str(ep.get("listen", "")))
         if p is None:
             continue
         proto = endpoint_protocol(ep, global_net)
         label = name_by_port.get(p) or f"Relay {p} -> {ep.get('remote', '')}"
-        ports.append({"port": p, "proto": proto, "label": label})
+        realm_ports.append({
+            "port": p,
+            "proto": proto,
+            "label": label,
+            "kind": "proxy",
+            "source": "realm",
+        })
+        realm_port_nums.add(p)
 
-    # Update any host with role == 'relay'
+    drop_set = set(dropped_ports or set())
+    # Update any host with role == 'relay' while preserving non-Realm manual ports
     dash = traffic_db.get_dashboard(days=1)
     for h in dash["hosts"]:
-        if h.get("role") == "relay":
-            traffic_db.upsert_host(h["host_id"], ports=ports)
+        if h.get("role") != "relay":
+            continue
+        preserved: list[dict[str, Any]] = []
+        for existing in (h.get("ports") or []):
+            if not existing.get("port"):
+                continue
+            ep_port = int(existing["port"])
+            ep_src = str(existing.get("source", "")).lower()
+            if ep_src == "realm" or ep_port in realm_port_nums or ep_port in drop_set:
+                continue
+            preserved.append({
+                "port": ep_port,
+                "proto": str(existing.get("proto", "tcp")).lower(),
+                "label": str(existing.get("label", "")).strip(),
+                "kind": str(existing.get("kind", "proxy")).lower() if str(existing.get("kind", "proxy")).lower() in ("proxy", "service") else "proxy",
+                "source": "manual",
+            })
+        traffic_db.upsert_host(h["host_id"], ports=realm_ports + preserved)
 
 
 def _sync_realm_and_reload(cfg: dict[str, Any], prev_ports: set[int]) -> dict[str, Any]:
@@ -173,7 +207,7 @@ def _sync_realm_and_reload(cfg: dict[str, Any], prev_ports: set[int]) -> dict[st
     realm_svc = cfg.get("realm_service_name", "realm.service")
     _, hints = sync_managed_endpoints(realm_path, managed, prev_ports)
     ok, msg = schedule_realm_restart(realm_svc, delay=1.2)
-    _sync_relay_host_ports(cfg)
+    _sync_relay_host_ports(cfg, dropped_ports=prev_ports)
     return {"restarted": ok, "message": "已写入配置，Realm 将在 1 秒内平滑重载", "firewall_hints": hints}
 
 
@@ -769,8 +803,19 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     return
 
                 if path == "/api/traffic/dashboard":
-                    days = int(qs.get("days", ["14"])[0] or 14)
-                    self._send_json(200, traffic_db.get_dashboard(days=days))
+                    raw_days = str(qs.get("days", ["14"])[0] or "14").strip().lower()
+                    days = 0 if raw_days == "all" else int(raw_days)
+                    start_day = qs.get("start", [""])[0].strip() or None
+                    end_day = qs.get("end", [""])[0].strip() or None
+                    self._send_json(
+                        200,
+                        traffic_db.get_dashboard(
+                            days=days,
+                            start_day=start_day,
+                            end_day=end_day,
+                            latest_agent_version=_get_latest_agent_version(),
+                        ),
+                    )
                     return
 
                 if path == "/api/traffic/sync-nodes/preview":
@@ -1143,11 +1188,19 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     cleaned_ports = []
                     for p in ports:
                         if p.get("port"):
+                            kind = str(p.get("kind", "proxy")).lower()
+                            if kind not in ("proxy", "service"):
+                                kind = "proxy"
+                            src = str(p.get("source", "manual")).lower()
+                            if src not in ("realm", "manual"):
+                                src = "manual"
                             cleaned_ports.append(
                                 {
                                     "port": int(p["port"]),
                                     "proto": str(p.get("proto", "tcp")).lower(),
                                     "label": str(p.get("label", "")).strip(),
+                                    "kind": kind,
+                                    "source": src,
                                 }
                             )
                     ports = cleaned_ports
@@ -1338,8 +1391,17 @@ class MoSubHandler(BaseHTTPRequestHandler):
                     return
                 save_realm_config(realm_path, rcfg)
                 ok, _ = schedule_realm_restart(cfg.get("realm_service_name", "realm.service"), delay=1.2)
-                _sync_relay_host_ports(cfg)
+                _sync_relay_host_ports(cfg, dropped_ports={port})
                 self._send_json(200, {"ok": True, "restarted": ok, "message": "已删除，Realm 将在 1 秒内平滑重载"})
+                return
+
+            if path.startswith("/api/traffic/hosts/") and "/ports/" in path:
+                rest = path[len("/api/traffic/hosts/"):]
+                host_part, mk_part = rest.split("/ports/", 1)
+                host_id = urllib.parse.unquote(host_part.strip("/"))
+                metric_key = urllib.parse.unquote(mk_part.strip("/"))
+                traffic_db.delete_port_counter(host_id, metric_key)
+                self._send_json(200, {"ok": True})
                 return
 
             if path.startswith("/api/traffic/hosts/"):

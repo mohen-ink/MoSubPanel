@@ -14,6 +14,8 @@
     realm: null,
     traffic: null,
     chartDays: 14,
+    chartStart: "",
+    chartEnd: "",
     chartHost: "__all__",
     chartMode: "billed",
     hostFilter: "all",
@@ -173,6 +175,19 @@
 
   function pctClass(p) {
     return p >= 90 ? "danger" : p >= 70 ? "warn" : "";
+  }
+
+  function isAgentOutdated(cur, latest) {
+    if (!cur || !latest) return false;
+    const pa = String(cur).replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    const pb = String(latest).replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const a = pa[i] || 0;
+      const b = pb[i] || 0;
+      if (a !== b) return a < b;
+    }
+    return false;
   }
 
   function debounce(fn, ms) {
@@ -610,9 +625,27 @@
       $("#traffic-kpis").innerHTML = Array(4).fill('<div class="skeleton sk-card"></div>').join("");
       $("#hosts-grid").innerHTML = Array(2).fill('<div class="skeleton sk-host"></div>').join("");
     }
+    const qs = new URLSearchParams();
+    if (state.chartDays === "custom" && (state.chartStart || state.chartEnd)) {
+      if (state.chartStart) qs.set("start", state.chartStart);
+      if (state.chartEnd) qs.set("end", state.chartEnd);
+    } else {
+      qs.set("days", String(state.chartDays));
+    }
+    const url = `/api/traffic/dashboard?${qs.toString()}`;
     try {
-      const data = await (silent ? api(`/api/traffic/dashboard?days=${state.chartDays}`) : tracked(() => api(`/api/traffic/dashboard?days=${state.chartDays}`)));
+      const data = await (silent ? api(url) : tracked(() => api(url)));
       state.traffic = data;
+      const startInp = $("#chart-start");
+      const endInp = $("#chart-end");
+      if (startInp && endInp && data.range) {
+        startInp.value = data.range.start || "";
+        endInp.value = data.range.end || "";
+        if (data.date_bounds) {
+          startInp.min = data.date_bounds.earliest || "";
+          endInp.min = data.date_bounds.earliest || "";
+        }
+      }
       if (silent) setSync("ok");
       renderTraffic();
     } catch (e) {
@@ -722,6 +755,9 @@
     $$("[data-host-act]", grid).forEach((btn) => {
       btn.addEventListener("click", () => handleHostAction(btn.dataset.hostAct, btn.dataset.id, btn));
     });
+    $$("[data-del-port]", grid).forEach((btn) => {
+      btn.addEventListener("click", () => handleDeletePortCounter(btn.dataset.hostId, btn.dataset.delPort, btn.dataset.portLabel, btn));
+    });
     $$("[data-ports-toggle]", grid).forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.portsToggle;
@@ -766,21 +802,75 @@
          </div>`;
 
     const ports = h.port_stats || [];
+    const ps = h.port_summary || null;
     const collapsed = state.collapsedPorts.has(h.host_id);
+    const latestAgentVer = state.traffic?.latest_agent_version || "";
+    const agentOutdated = isAgentOutdated(h.agent_version, latestAgentVer);
+    const activePortCount = ports.filter((p) => p.active !== false).length;
+
+    const renderPortRow = (p) => {
+      const inactive = p.active === false;
+      const isSvc = p.kind === "service";
+      const cycleBilled = p.cycle_billed ?? ((p.cycle_rx || 0) + (p.cycle_tx || 0));
+      const histTip = `本周期按 ${qModeLabel} 计费 · 历史总累计 入 ${fmtBytes(p.total_rx)} / 出 ${fmtBytes(p.total_tx)}`;
+      return `
+        <tr class="${inactive ? "port-inactive" : ""}">
+          <td data-label="">
+            <span class="port-label">
+              <strong>${esc(p.label)}</strong>
+              <span class="badge mono">${esc(String(p.proto || "").toUpperCase())}/${esc(p.port)}</span>
+              ${isSvc ? `<span class="badge">本机</span>` : ""}
+              ${inactive ? `<span class="badge">已停用</span><button type="button" class="btn-icon sm danger port-del-btn" data-host-id="${esc(h.host_id)}" data-del-port="${esc(p.metric_key)}" data-port-label="${esc(p.label)}" title="清理已停用端口记录">${icon("trash")}</button>` : ""}
+            </span>
+          </td>
+          <td class="num" data-label="今日"><span class="pair"><span class="rx-c">${fmtBytes(p.today_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(p.today_tx)}</span></span></td>
+          <td class="num" data-label="本周期"><span class="pair"><span class="rx-c">${fmtBytes(p.cycle_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(p.cycle_tx)}</span></span></td>
+          <td class="num text-right" data-label="本周期计费" title="${esc(histTip)}"><span class="cell-strong">${fmtBytes(cycleBilled)}</span></td>
+        </tr>`;
+    };
+
+    const summaryRowsHtml = ps ? (() => {
+      const showRelayNicEst = isRelay && h.quota_mode === "total" && (ps.proxy_cycle_nic_billed > ps.proxy_cycle_billed);
+      const relayTip = "中转机双向转发：每 1 GB 代理流量会经 eth0 出入各一次，实际占网卡约 2×";
+      const unpWarnTip = `本周期未代理流量占比约 ${ps.unproxied_cycle_ratio}%（包含本机其他未监控服务、系统更新或少量包头/重传）`;
+      let html = `
+        <tr class="port-summary-row">
+          <td data-label=""><span class="port-label"><strong>代理流量合计</strong>${showRelayNicEst ? `<span class="badge badge-amber" title="${esc(relayTip)}">双程占网卡 ×2</span>` : ""}</span></td>
+          <td class="num" data-label="今日"><span class="pair"><span class="rx-c">${fmtBytes(ps.proxy_today_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(ps.proxy_today_tx)}</span></span></td>
+          <td class="num" data-label="本周期"><span class="pair"><span class="rx-c">${fmtBytes(ps.proxy_cycle_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(ps.proxy_cycle_tx)}</span></span></td>
+          <td class="num text-right" data-label="本周期计费" title="${showRelayNicEst ? esc(relayTip) : `代理端口按 ${qModeLabel} 计费`}">
+            <span class="cell-strong">${fmtBytes(ps.proxy_cycle_billed)}</span>
+            ${showRelayNicEst ? `<span class="nic-est-sub">占网卡 ≈ ${fmtBytes(ps.proxy_cycle_nic_billed)}</span>` : ""}
+          </td>
+        </tr>`;
+      if (ps.has_service_ports) {
+        html += `
+        <tr class="port-summary-row">
+          <td data-label=""><span class="port-label"><strong>本机服务合计</strong><span class="badge">1×</span></span></td>
+          <td class="num" data-label="今日"><span class="pair"><span class="rx-c">${fmtBytes(ps.service_today_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(ps.service_today_tx)}</span></span></td>
+          <td class="num" data-label="本周期"><span class="pair"><span class="rx-c">${fmtBytes(ps.service_cycle_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(ps.service_cycle_tx)}</span></span></td>
+          <td class="num text-right" data-label="本周期计费"><span class="cell-strong">${fmtBytes(ps.service_cycle_billed)}</span></td>
+        </tr>`;
+      }
+      html += `
+        <tr class="port-summary-row port-summary-unproxied ${ps.unproxied_alert ? "port-summary-warn" : ""}" title="${esc(unpWarnTip)}">
+          <td data-label=""><span class="port-label"><strong>未代理流量</strong>${ps.unproxied_alert ? `<span class="badge badge-amber">占比 ${ps.unproxied_cycle_ratio}%</span>` : `<span class="badge">差额</span>`}</span></td>
+          <td class="num" data-label="今日"><span class="pair"><span class="rx-c">${fmtBytes(ps.unproxied_today_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(ps.unproxied_today_tx)}</span></span></td>
+          <td class="num" data-label="本周期"><span class="pair"><span class="rx-c">${fmtBytes(ps.unproxied_cycle_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(ps.unproxied_cycle_tx)}</span></span></td>
+          <td class="num text-right" data-label="本周期计费"><span class="cell-strong">${fmtBytes(ps.unproxied_cycle_billed)}</span></td>
+        </tr>`;
+      return html;
+    })() : "";
+
     const portsHtml = ports.length
       ? `<div class="ports ${collapsed ? "collapsed" : ""}">
-           <button class="ports-toggle" data-ports-toggle="${esc(h.host_id)}">${icon("chevDown", "chev")}端口流量明细<span class="badge">${ports.length}</span></button>
+           <button class="ports-toggle" data-ports-toggle="${esc(h.host_id)}">${icon("chevDown", "chev")}端口流量明细<span class="badge">${activePortCount}${ports.length > activePortCount ? ` + ${ports.length - activePortCount} 停用` : ""}</span></button>
            <div class="ports-body table-wrap">
              <table class="data-table compact responsive">
-               <thead><tr><th>端口 / 标签</th><th>今日 入 / 出</th><th>本周期 入 / 出</th><th class="text-right">计费累计</th></tr></thead>
+               <thead><tr><th>端口 / 标签</th><th>今日 入 / 出</th><th>本周期 入 / 出</th><th class="text-right">本周期计费</th></tr></thead>
                <tbody>
-                 ${ports.map((p) => `
-                   <tr>
-                     <td data-label=""><span class="port-label"><strong>${esc(p.label)}</strong><span class="badge mono">${esc(String(p.proto || "").toUpperCase())}/${esc(p.port)}</span></span></td>
-                     <td class="num" data-label="今日"><span class="pair"><span class="rx-c">${fmtBytes(p.today_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(p.today_tx)}</span></span></td>
-                     <td class="num" data-label="本周期"><span class="pair"><span class="rx-c">${fmtBytes(p.cycle_rx)}</span><span class="sep">/</span><span class="tx-c">${fmtBytes(p.cycle_tx)}</span></span></td>
-                     <td class="num text-right" data-label="计费累计" title="按 ${qModeLabel} 计费 · 入 ${fmtBytes(p.total_rx)} / 出 ${fmtBytes(p.total_tx)}"><span class="cell-strong">${fmtBytes(p.total_billed ?? ((p.total_rx || 0) + (p.total_tx || 0)))}</span></td>
-                   </tr>`).join("")}
+                 ${ports.map(renderPortRow).join("")}
+                 ${summaryRowsHtml}
                </tbody>
              </table>
            </div>
@@ -804,6 +894,7 @@
                 <span>${icon("network")}${esc(h.nic || "自动")}</span>
                 <span title="${esc(fmtDateTime(h.last_seen))}" style="${h.online ? "" : "color:var(--red)"}">${icon("clock")}${fmtAgo(h.last_seen)}</span>
                 ${h.agent_version ? `<span>${icon("terminal")}v${esc(h.agent_version)}</span>` : ""}
+                ${agentOutdated ? `<button type="button" class="agent-upgrade-btn" data-host-act="install" data-id="${id}" title="点击复制最新一键安装/升级命令">可升级 v${esc(latestAgentVer)}</button>` : ""}
               </div>
             </div>
           </div>
@@ -885,7 +976,13 @@
         ? (selHostObj.quota_mode === "tx" ? "仅出站 TX 计费" : selHostObj.quota_mode === "rx" ? "仅入站 RX 计费" : "双向 RX+TX 计费")
         : "按各机计费口径汇总")
       : "双向原始入站 / 出站";
-    $("#chart-subtitle").textContent = `${hostName} · 近 ${state.chartDays} 天 · ${modeDesc}`;
+    const rangeInfo = t.range || {};
+    const rangeDesc = state.chartDays === "custom" && rangeInfo.start && rangeInfo.end
+      ? `${rangeInfo.start} ~ ${rangeInfo.end}（${series.length} 天）`
+      : state.chartDays === "all" && rangeInfo.start && rangeInfo.end
+        ? `全部历史 · ${rangeInfo.start} ~ ${rangeInfo.end}（${series.length} 天）`
+        : `近 ${series.length} 天`;
+    $("#chart-subtitle").textContent = `${hostName} · ${rangeDesc} · ${modeDesc}`;
 
     const dayVal = (d) => (isBilledMode ? (d.billed ?? (d.rx + d.tx)) : (d.rx + d.tx));
     const sumRx = series.reduce((a, d) => a + d.rx, 0);
@@ -912,10 +1009,11 @@
     const plotH = H - padT - padB;
     const n = Math.max(1, series.length);
     const step = plotW / n;
-    const barW = Math.max(3, Math.min(30, step * 0.58));
+    const barW = Math.max(1.8, Math.min(30, step * (n > 60 ? 0.78 : 0.58)));
     const maxTotal = Math.max(0, ...series.map(dayVal));
     const scale = niceScale(maxTotal || 1024);
     const maxVal = scale.max;
+    const multiYear = series.length > 1 && series[0].day.slice(0, 4) !== series[series.length - 1].day.slice(0, 4);
 
     let grid = "";
     for (let i = 0; i <= 4; i++) {
@@ -926,7 +1024,7 @@
       grid += `<text class="axis-label" x="${padL - 8}" y="${y + 4}" text-anchor="end">${label}</text>`;
     }
 
-    const labelEvery = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(plotW / (compact ? 40 : 52)))));
+    const labelEvery = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(plotW / (compact ? 44 : (multiYear ? 64 : 52))))));
     let cols = "";
     series.forEach((d, i) => {
       const cx = padL + i * step + step / 2;
@@ -950,11 +1048,13 @@
         barsHtml = rxPath + txPath;
       }
       const showLabel = (n - 1 - i) % labelEvery === 0;
+      const delayMs = n > 60 ? 0 : Math.min(i * 16, 260);
+      const axisText = multiYear ? d.day.slice(2) : d.day.slice(5);
       cols += `
         <g class="col" data-i="${i}">
-          <rect class="col-bg" x="${padL + i * step + 1}" y="${padT}" width="${Math.max(1, step - 2)}" height="${plotH}" rx="6"/>
-          <g class="bars" style="animation-delay:${i * 18}ms">${barsHtml}</g>
-          ${showLabel ? `<text class="axis-label" x="${cx}" y="${H - 6}" text-anchor="middle">${d.day.slice(5)}</text>` : ""}
+          <rect class="col-bg" x="${padL + i * step + (step > 4 ? 1 : 0)}" y="${padT}" width="${Math.max(1, step - (step > 4 ? 2 : 0))}" height="${plotH}" rx="${step > 8 ? 6 : 2}"/>
+          <g class="bars" style="animation-delay:${delayMs}ms">${barsHtml}</g>
+          ${showLabel ? `<text class="axis-label" x="${cx}" y="${H - 6}" text-anchor="middle">${axisText}</text>` : ""}
         </g>`;
     });
 
@@ -967,7 +1067,8 @@
       ${maxTotal === 0 ? `<div class="chart-empty">暂无流量数据</div>` : ""}`;
 
     // stagger bar animation per column
-    $$(".bars", wrap).forEach((g, i) => $$("rect,path", g).forEach((el) => (el.style.animationDelay = `${i * 16}ms`)));
+    const stepDelay = n > 60 ? 0 : 14;
+    $$(".bars", wrap).forEach((g, i) => $$("rect,path", g).forEach((el) => (el.style.animationDelay = `${Math.min(i * stepDelay, 260)}ms`)));
     chartGeom = { series, padL, step, n, W };
   }
 
@@ -1041,9 +1142,23 @@
     const b = e.target.closest("[data-days]");
     if (!b || b.classList.contains("active")) return;
     $$("#chart-days button").forEach((x) => x.classList.toggle("active", x === b));
-    state.chartDays = Number(b.dataset.days);
+    state.chartDays = b.dataset.days === "all" ? "all" : Number(b.dataset.days);
+    state.chartStart = "";
+    state.chartEnd = "";
     loadTraffic();
   });
+  const onDateRangeChange = () => {
+    const s = ($("#chart-start")?.value || "").trim();
+    const e = ($("#chart-end")?.value || "").trim();
+    if (!s && !e) return;
+    $$("#chart-days button").forEach((x) => x.classList.remove("active"));
+    state.chartDays = "custom";
+    state.chartStart = s;
+    state.chartEnd = e;
+    loadTraffic();
+  };
+  $("#chart-start")?.addEventListener("change", onDateRangeChange);
+  $("#chart-end")?.addEventListener("change", onDateRangeChange);
   $("#chart-host-select").addEventListener("change", (e) => {
     state.chartHost = e.target.value;
     renderTrafficChart();
@@ -1062,14 +1177,18 @@
   function openHostModal(host = null) {
     const isEdit = !!host;
     const ports = host && host.ports && host.ports.length ? host.ports : [];
-    const renderPortRow = (p = { proto: "tcp", port: "", label: "" }) => `
-      <div class="port-edit-row">
+    const renderPortRow = (p = { proto: "tcp", port: "", label: "", kind: "proxy", source: "manual" }) => `
+      <div class="port-edit-row" data-source="${esc(p.source || "manual")}">
         <select class="input input-sm p-proto" aria-label="协议">
           <option value="tcp" ${p.proto === "tcp" ? "selected" : ""}>TCP</option>
           <option value="udp" ${p.proto === "udp" ? "selected" : ""}>UDP</option>
           <option value="both" ${p.proto === "both" ? "selected" : ""}>TCP+UDP</option>
         </select>
         <input class="input input-sm mono p-port" type="number" min="1" max="65535" placeholder="端口" value="${esc(p.port)}" />
+        <select class="input input-sm p-kind" aria-label="流量类型" title="代理/中转端口按代理流量统计，本机服务端口按 1× 单独统计">
+          <option value="proxy" ${(p.kind || "proxy") === "proxy" ? "selected" : ""}>代理/中转</option>
+          <option value="service" ${p.kind === "service" ? "selected" : ""}>本机服务</option>
+        </select>
         <input class="input input-sm p-label" placeholder="标签，如 US-GC-01" value="${esc(p.label)}" />
         <button type="button" class="btn-icon sm danger p-del" title="移除">${icon("x")}</button>
       </div>`;
@@ -1159,6 +1278,8 @@
             .map((r) => ({
               proto: $(".p-proto", r).value,
               port: Number($(".p-port", r).value),
+              kind: $(".p-kind", r)?.value || "proxy",
+              source: r.dataset.source || "manual",
               label: $(".p-label", r).value.trim(),
             }))
             .filter((p) => p.port > 0);
@@ -1187,6 +1308,27 @@
         });
       },
     });
+  }
+
+  async function handleDeletePortCounter(hostId, metricKey, portLabel, btn) {
+    const ok = await confirmDialog({
+      title: "清理已停用端口记录",
+      message: `将永久删除「${portLabel || metricKey}」的历史端口流量记录，不影响整机网卡统计。`,
+      okText: "确认清理",
+      tone: "danger",
+    });
+    if (!ok) return;
+    try {
+      await withBusy(btn, () =>
+        api(`/api/traffic/hosts/${encodeURIComponent(hostId)}/ports/${encodeURIComponent(metricKey)}`, {
+          method: "DELETE",
+        })
+      );
+      toast("已清理历史端口记录", "success");
+      loadTraffic();
+    } catch (e) {
+      toast(e.message, "error");
+    }
   }
 
   async function handleHostAction(act, hostId, btn) {

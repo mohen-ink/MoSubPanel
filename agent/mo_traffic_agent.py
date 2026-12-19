@@ -27,9 +27,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-AGENT_VERSION = "1.0.1"
+AGENT_VERSION = "1.0.2"
 CHAIN_IN = "MO_ACCT_IN"
 CHAIN_OUT = "MO_ACCT_OUT"
+CHAIN_CHECK_EVERY = 10  # Re-verify iptables chains every N cycles (~5 min at 30s interval)
 
 _running = True
 
@@ -64,7 +65,7 @@ def detect_default_nic() -> str:
     return "eth0"
 
 
-def read_nic_bytes(nic: str) -> tuple[int, int]:
+def read_nic_bytes(nic: str) -> tuple[int, int] | None:
     try:
         with open("/proc/net/dev", "r", encoding="utf-8") as f:
             for line in f.readlines()[2:]:
@@ -76,7 +77,7 @@ def read_nic_bytes(nic: str) -> tuple[int, int]:
                     return int(cols[0]), int(cols[8])
     except Exception:
         pass
-    return 0, 0
+    return None
 
 
 class CpuSampler:
@@ -235,9 +236,25 @@ def _list_chain_rules(bin_path: str, chain: str, kind: str) -> set[tuple[str, in
     return rules
 
 
+def chains_intact(ports: list[dict[str, Any]]) -> bool:
+    """Fast check whether MO_ACCT_IN/MO_ACCT_OUT chains and jumps still exist."""
+    if not ports:
+        return True
+    bins = _ipt_bins()
+    if not bins:
+        return True
+    for bin_path in bins:
+        for chain, parent in ((CHAIN_IN, "INPUT"), (CHAIN_OUT, "OUTPUT")):
+            chk = _run_ipt(bin_path, ["-C", parent, "-j", chain])
+            if chk.returncode != 0:
+                return False
+    return True
+
+
 def read_port_counters(ports: list[dict[str, Any]]) -> list[dict[str, Any]]:
     rx_map: dict[tuple[str, int], int] = {}
     tx_map: dict[tuple[str, int], int] = {}
+    chain_missing = False
 
     for bin_path in _ipt_bins():
         for chain, kind, target_map in (
@@ -246,12 +263,17 @@ def read_port_counters(ports: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ):
             res = _run_ipt(bin_path, ["-L", chain, "-n", "-v", "-x"])
             if res.returncode != 0:
+                chain_missing = True
                 continue
             for line in res.stdout.splitlines()[2:]:
                 parsed = _parse_ipt_line(line, kind)
                 if parsed:
                     key = (parsed[0], parsed[1])
                     target_map[key] = target_map.get(key, 0) + parsed[2]
+
+    if chain_missing and ports:
+        print("[warn] iptables accounting chain missing; rebuilding", flush=True)
+        ensure_accounting_chains(ports)
 
     results: list[dict[str, Any]] = []
     expanded: list[tuple[str, int, str]] = []
@@ -370,20 +392,29 @@ def main() -> None:
     cpu_sampler.sample()  # Prime baseline
 
     ensure_accounting_chains(ports)
+    tick = 0
 
     while _running:
-        rx, tx = read_nic_bytes(nic)
+        tick += 1
+        if ports and tick % CHAIN_CHECK_EVERY == 0 and not chains_intact(ports):
+            print("[warn] iptables accounting jump missing; rebuilding", flush=True)
+            ensure_accounting_chains(ports)
+
+        nic_sample = read_nic_bytes(nic)
         port_stats = read_port_counters(ports)
         sys_metrics = read_system_metrics(cpu_sampler)
 
-        payload = {
+        payload: dict[str, Any] = {
             "host_id": host_id,
             "display_name": display_name,
             "agent_version": AGENT_VERSION,
-            "nic": {"name": nic, "rx_bytes": rx, "tx_bytes": tx},
             "ports": port_stats,
             "system": sys_metrics,
         }
+        if nic_sample is not None:
+            payload["nic"] = {"name": nic, "rx_bytes": nic_sample[0], "tx_bytes": nic_sample[1]}
+        else:
+            print(f"[warn] NIC '{nic}' not found in /proc/net/dev; skipping NIC sample", file=sys.stderr, flush=True)
 
         resp = send_report(server, token, payload, insecure=insecure)
         if resp and resp.get("ok"):
